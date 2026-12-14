@@ -5,8 +5,9 @@
 # against ufw on these images, so we keep their baseline and only INSERT
 # accepts above the final REJECT (ADR-040).
 #
-# This role runs before k3s so `netfilter-persistent save` never captures
-# k3s's own (dynamic) chains.
+# This role runs before k3s, and the save is a handler that fires only when a
+# rule was added, so `netfilter-persistent save` never captures k3s's own
+# (dynamic) chains on a re-run.
 
 - name: Allow HTTP/HTTPS and the k3s pod/service networks
   ansible.builtin.iptables:
@@ -27,9 +28,8 @@
     - { chain: INPUT, source: 10.43.0.0/16, comment: "k3s services -> node" }
     - { chain: FORWARD, source: 10.42.0.0/16, comment: "k3s pod traffic out" }
     - { chain: FORWARD, destination: 10.42.0.0/16, comment: "k3s pod traffic in" }
-  register: fw
+  notify: Persist firewall rules
 
-- name: Persist the rules across reboots
-  ansible.builtin.command: netfilter-persistent save
-  when: fw is changed
-  changed_when: true
+# Flush now, not at the end of the play: k3s (a later role) adds its own chains.
+- name: Save the firewall rules before k3s starts
+  ansible.builtin.meta: flush_handlers

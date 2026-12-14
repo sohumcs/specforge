@@ -36,7 +36,10 @@
         Type=oneshot
         EnvironmentFile=/etc/specforge/duckdns.env
         # The token is read from the root-only env file; never logged.
-        ExecStart=/bin/sh -c 'r=$(curl -fsS --max-time 20 "https://www.duckdns.org/update?domains=$${DUCKDNS_DOMAIN}&token=$${DUCKDNS_TOKEN}&ip="); echo "duckdns: $r"; [ "$r" = "OK" ]'
+        # (systemd joins the backslash-continued lines with a space.)
+        ExecStart=/bin/sh -c 'u="https://www.duckdns.org/update?domains=$${DUCKDNS_DOMAIN}"; \
+          r=$(curl -fsS --max-time 20 "$u&token=$${DUCKDNS_TOKEN}&ip="); \
+          echo "duckdns: $r"; [ "$r" = "OK" ]'
         DynamicUser=yes
         ProtectSystem=strict
         NoNewPrivileges=yes
@@ -53,14 +56,14 @@
         WantedBy=timers.target
   loop_control:
     label: "{{ item.name }}"
-  register: units
+  register: duckdns_units
 
 - name: Enable the timer
   ansible.builtin.systemd_service:
     name: duckdns.timer
     enabled: true
     state: started
-    daemon_reload: "{{ units is changed }}"
+    daemon_reload: "{{ duckdns_units is changed }}"
 
 - name: Update the record now (fails loudly on a bad token)
   ansible.builtin.systemd_service:

@@ -34,7 +34,7 @@
   loop: [ensure-secrets.sh, deployer-kubeconfig.sh]
 
 # --- cert-manager ---------------------------------------------------------
-- name: Download cert-manager {{ cert_manager_version }} (pinned release manifest)
+- name: Download the pinned cert-manager release manifest {{ cert_manager_version }}
   ansible.builtin.get_url:
     url: "https://github.com/cert-manager/cert-manager/releases/download/{{ cert_manager_version }}/cert-manager.yaml"
     dest: "/opt/specforge/cert-manager-{{ cert_manager_version }}.yaml"
@@ -44,8 +44,8 @@
   ansible.builtin.command: >-
     k3s kubectl apply --server-side --force-conflicts
     -f /opt/specforge/cert-manager-{{ cert_manager_version }}.yaml
-  register: cm_apply
-  changed_when: "'serverside-applied' in cm_apply.stdout and 'unchanged' not in cm_apply.stdout"
+  register: platform_cm_apply
+  changed_when: "'serverside-applied' in platform_cm_apply.stdout and 'unchanged' not in platform_cm_apply.stdout"
 
 - name: Wait for cert-manager (the webhook must be up before issuers apply)
   ansible.builtin.command: k3s kubectl -n cert-manager rollout status deploy/{{ item }} --timeout=300s
@@ -66,17 +66,17 @@
 
 - name: Apply the ClusterIssuers (retried, the webhook can lag behind its rollout)
   ansible.builtin.command: k3s kubectl apply -f /opt/specforge/cluster-issuers.yaml
-  register: issuers
+  register: platform_issuers
   retries: 10
   delay: 10
-  until: issuers.rc == 0
-  changed_when: "'configured' in issuers.stdout or 'created' in issuers.stdout"
+  until: platform_issuers.rc == 0
+  changed_when: "'configured' in platform_issuers.stdout or 'created' in platform_issuers.stdout"
 
 # --- secrets (generated here; they never leave the server) ------------------
 - name: Ensure DB, app and Grafana secrets exist
   ansible.builtin.command: /opt/specforge/ensure-secrets.sh
-  register: secrets
-  changed_when: "'created' in secrets.stdout"
+  register: platform_secrets
+  changed_when: "'created' in platform_secrets.stdout"
 
 - name: LLM provider keys (from your shell environment, if set)
   ansible.builtin.shell: |
@@ -89,8 +89,8 @@
       GEMINI_API_KEY={{ gemini_api_key }}
       GROQ_API_KEY={{ groq_api_key }}
   when: (gemini_api_key | length > 0) or (groq_api_key | length > 0)
-  register: llm
-  changed_when: "'configured' in llm.stdout or 'created' in llm.stdout"
+  register: platform_llm
+  changed_when: "'configured' in platform_llm.stdout or 'created' in platform_llm.stdout"
   no_log: true
 
 - name: Backup target (bucket written by Terraform into the inventory)
@@ -105,8 +105,8 @@
       --dry-run=client -o yaml | k3s kubectl apply -f -
   args:
     executable: /bin/bash
-  register: backup_cm
-  changed_when: "'configured' in backup_cm.stdout or 'created' in backup_cm.stdout"
+  register: platform_backup_cm
+  changed_when: "'configured' in platform_backup_cm.stdout or 'created' in platform_backup_cm.stdout"
 
 # --- what GitHub Actions needs (fetched to infra/ansible/out/, git-ignored) --
 - name: Build the deployer kubeconfig (ServiceAccount token, API via SSH tunnel)
@@ -122,13 +122,13 @@
 - name: Read the server's SSH host key
   ansible.builtin.slurp:
     src: /etc/ssh/ssh_host_ed25519_key.pub
-  register: host_key
+  register: platform_host_key
 
 - name: Write known_hosts for CD (pins the host key; no trust-on-first-use in CI)
   ansible.builtin.copy:
     dest: "{{ local_out_dir }}/known_hosts"
     mode: "0644"
-    content: "{{ public_hostname }},{{ ansible_host }} {{ (host_key.content | b64decode).split()[:2] | join(' ') }}\n"
+    content: "{{ public_hostname }},{{ ansible_host }} {{ (platform_host_key.content | b64decode).split()[:2] | join(' ') }}\n"
   delegate_to: localhost
   become: false
 
