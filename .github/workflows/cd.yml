@@ -67,6 +67,8 @@ jobs:
       - name: Free disk space (torch image layers are large)
         if: matrix.image == 'backend'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Security upgrade date (rebuilds the OS-upgrade layer daily)
+        run: echo "SECURITY_UPGRADE_DATE=$(date -u +%F)" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -79,7 +81,9 @@ jobs:
         with:
           context: ${{ matrix.image == 'web' && 'frontend' || 'backend' }}
           platforms: linux/${{ matrix.arch }}
-          build-args: GIT_SHA=${{ env.SHA }}
+          build-args: |
+            GIT_SHA=${{ env.SHA }}
+            SECURITY_UPGRADE_DATE=${{ env.SECURITY_UPGRADE_DATE }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ env.SHA }}

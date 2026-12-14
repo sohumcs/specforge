@@ -29,7 +29,7 @@ ADR-013). Terraform also works in Windows PowerShell.
 ### 1.2 Local tools and keys
 ```bash
 sudo apt install -y python3-venv && python3 -m venv ~/.venvs/ansible
-~/.venvs/ansible/bin/pip install "ansible-core==2.22.1" && source ~/.venvs/ansible/bin/activate
+~/.venvs/ansible/bin/pip install "ansible-core==2.21.7" && source ~/.venvs/ansible/bin/activate
 ansible-galaxy collection install -r infra/ansible/requirements.yml
 ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519            # your admin key (skip if you have one)
 ssh-keygen -t ed25519 -f ~/.ssh/specforge_deploy -N "" -C specforge-cd   # CI's key
