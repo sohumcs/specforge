@@ -48,7 +48,11 @@ ENV PATH=/opt/venv/bin:$PATH \
     TRANSFORMERS_OFFLINE=1 \
     TOKENIZERS_PARALLELISM=false \
     GIT_SHA=${GIT_SHA}
-RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --home /app app \
+# Changes daily in CI so the cached upgrade layer below is rebuilt with today's
+# Debian security fixes (see frontend/Dockerfile).
+ARG SECURITY_UPGRADE_DATE=unset
+RUN echo "security upgrade: ${SECURITY_UPGRADE_DATE}" \
+ && groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --home /app app \
  && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends libgomp1 \

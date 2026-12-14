@@ -1,0 +1,35 @@
+# Host firewall (layer 2; the OCI security list is layer 1). Oracle's Ubuntu
+# image ships /etc/iptables/rules.v4: allow established + ICMP + SSH, REJECT
+# everything else, plus an "InstanceServices" chain that must not be touched
+# (it keeps the boot volume and metadata service reachable). Oracle warns
+# against ufw on these images, so we keep their baseline and only INSERT
+# accepts above the final REJECT (ADR-040).
+#
+# This role runs before k3s, and the save is a handler that fires only when a
+# rule was added, so `netfilter-persistent save` never captures k3s's own
+# (dynamic) chains on a re-run.
+
+- name: Allow HTTP/HTTPS and the k3s pod/service networks
+  ansible.builtin.iptables:
+    chain: "{{ item.chain }}"
+    action: insert
+    rule_num: "1"
+    protocol: "{{ item.protocol | default(omit) }}"
+    destination_port: "{{ item.port | default(omit) }}"
+    source: "{{ item.source | default(omit) }}"
+    destination: "{{ item.destination | default(omit) }}"
+    ctstate: "{{ ['NEW'] if item.port is defined else omit }}"
+    jump: ACCEPT
+    comment: "{{ item.comment }}"
+  loop:
+    - { chain: INPUT, protocol: tcp, port: "80", comment: "specforge http (acme + redirect)" }
+    - { chain: INPUT, protocol: tcp, port: "443", comment: "specforge https" }
+    - { chain: INPUT, source: 10.42.0.0/16, comment: "k3s pods -> node" }
+    - { chain: INPUT, source: 10.43.0.0/16, comment: "k3s services -> node" }
+    - { chain: FORWARD, source: 10.42.0.0/16, comment: "k3s pod traffic out" }
+    - { chain: FORWARD, destination: 10.42.0.0/16, comment: "k3s pod traffic in" }
+  notify: Persist firewall rules
+
+# Flush now, not at the end of the play: k3s (a later role) adds its own chains.
+- name: Save the firewall rules before k3s starts
+  ansible.builtin.meta: flush_handlers

@@ -1,0 +1,72 @@
+# Keeps {{ public_hostname }} pointing at this VM. The update call sends no IP,
+# so DuckDNS records the address the request came from: correct even if the
+# instance is ever rebuilt with a new ephemeral IP (ADR-039).
+
+- name: Config directory
+  ansible.builtin.file:
+    path: /etc/specforge
+    state: directory
+    mode: "0700"
+
+- name: Token file (root only)
+  ansible.builtin.copy:
+    dest: /etc/specforge/duckdns.env
+    mode: "0600"
+    owner: root
+    group: root
+    content: |
+      DUCKDNS_DOMAIN={{ duckdns_subdomain }}
+      DUCKDNS_TOKEN={{ duckdns_token }}
+  no_log: true
+
+- name: Updater service + 5-minute timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: duckdns.service
+      content: |
+        [Unit]
+        Description=Update the DuckDNS record for {{ public_hostname }}
+        Wants=network-online.target
+        After=network-online.target
+
+        [Service]
+        Type=oneshot
+        EnvironmentFile=/etc/specforge/duckdns.env
+        # The token is read from the root-only env file; never logged.
+        # (systemd joins the backslash-continued lines with a space.)
+        ExecStart=/bin/sh -c 'u="https://www.duckdns.org/update?domains=$${DUCKDNS_DOMAIN}"; \
+          r=$(curl -fsS --max-time 20 "$u&token=$${DUCKDNS_TOKEN}&ip="); \
+          echo "duckdns: $r"; [ "$r" = "OK" ]'
+        DynamicUser=yes
+        ProtectSystem=strict
+        NoNewPrivileges=yes
+    - name: duckdns.timer
+      content: |
+        [Unit]
+        Description=Refresh the DuckDNS record every 5 minutes
+
+        [Timer]
+        OnBootSec=30s
+        OnUnitActiveSec=5min
+
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+  register: duckdns_units
+
+- name: Enable the timer
+  ansible.builtin.systemd_service:
+    name: duckdns.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ duckdns_units is changed }}"
+
+- name: Update the record now (fails loudly on a bad token)
+  ansible.builtin.systemd_service:
+    name: duckdns.service
+    state: started
+  changed_when: false

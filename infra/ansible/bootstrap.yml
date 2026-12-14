@@ -1,0 +1,35 @@
+# Run ONCE, right after terraform apply, as Oracle's default "ubuntu" user:
+#   ansible-playbook bootstrap.yml
+# Creates the personal admin user; site.yml then connects as that user and
+# closes the door on "ubuntu" (sshd AllowUsers). Kept separate so the hardening
+# never removes the account the current run is logged in with.
+- name: Bootstrap the admin user
+  hosts: specforge
+  remote_user: ubuntu
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Wait for cloud-init to finish (apt is locked until then)
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Create the admin user
+      ansible.builtin.user:
+        name: "{{ admin_user }}"
+        shell: /bin/bash
+        groups: [sudo]
+        append: true
+        password: "!" # locked: key login only
+
+    - name: Install the admin SSH key
+      ansible.posix.authorized_key:
+        user: "{{ admin_user }}"
+        key: "{{ lookup('ansible.builtin.file', admin_ssh_pubkey_file) }}"
+        exclusive: true
+
+    - name: Passwordless sudo for the admin (its password is locked)
+      ansible.builtin.copy:
+        dest: "/etc/sudoers.d/90-{{ admin_user }}"
+        content: "{{ admin_user }} ALL=(ALL) NOPASSWD:ALL\n"
+        mode: "0440"
+        validate: visudo -cf %s

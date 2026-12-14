@@ -1,0 +1,142 @@
+# Cluster add-ons and the things CD is NOT allowed to do itself:
+# cert-manager + issuers, namespaces, RBAC, monitoring, secrets, and the
+# deployer kubeconfig that GitHub Actions uses.
+
+- name: Working directories (server and local output)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - { path: /opt/specforge, local: false }
+    - { path: "{{ local_out_dir }}", local: true }
+  delegate_to: "{{ 'localhost' if item.local else inventory_hostname }}"
+  become: "{{ not item.local }}"
+
+- name: Copy the platform manifests from the repo
+  ansible.builtin.copy:
+    src: "{{ repo_root }}/deploy/k8s/platform/"
+    dest: /opt/specforge/platform/
+    mode: "0644"
+    directory_mode: "0755"
+
+- name: Database restore script (RUNBOOK "Restore the database")
+  ansible.builtin.copy:
+    src: "{{ repo_root }}/deploy/k8s/ops/restore.sh"
+    dest: /opt/specforge/restore.sh
+    mode: "0700"
+
+- name: Helper scripts
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/opt/specforge/{{ item }}"
+    mode: "0700"
+  loop: [ensure-secrets.sh, deployer-kubeconfig.sh]
+
+# --- cert-manager ---------------------------------------------------------
+- name: Download the pinned cert-manager release manifest {{ cert_manager_version }}
+  ansible.builtin.get_url:
+    url: "https://github.com/cert-manager/cert-manager/releases/download/{{ cert_manager_version }}/cert-manager.yaml"
+    dest: "/opt/specforge/cert-manager-{{ cert_manager_version }}.yaml"
+    mode: "0644"
+
+- name: Install cert-manager
+  ansible.builtin.command: >-
+    k3s kubectl apply --server-side --force-conflicts
+    -f /opt/specforge/cert-manager-{{ cert_manager_version }}.yaml
+  register: platform_cm_apply
+  changed_when: "'serverside-applied' in platform_cm_apply.stdout and 'unchanged' not in platform_cm_apply.stdout"
+
+- name: Wait for cert-manager (the webhook must be up before issuers apply)
+  ansible.builtin.command: k3s kubectl -n cert-manager rollout status deploy/{{ item }} --timeout=300s
+  loop: [cert-manager, cert-manager-cainjector, cert-manager-webhook]
+  changed_when: false
+
+# --- namespaces, Traefik, RBAC, monitoring --------------------------------
+- name: Apply the platform kustomization
+  ansible.builtin.command: k3s kubectl apply -k /opt/specforge/platform
+  register: platform_apply
+  changed_when: "'configured' in platform_apply.stdout or 'created' in platform_apply.stdout"
+
+- name: ClusterIssuers (Let's Encrypt staging + production)
+  ansible.builtin.template:
+    src: cluster-issuers.yaml.j2
+    dest: /opt/specforge/cluster-issuers.yaml
+    mode: "0644"
+
+- name: Apply the ClusterIssuers (retried, the webhook can lag behind its rollout)
+  ansible.builtin.command: k3s kubectl apply -f /opt/specforge/cluster-issuers.yaml
+  register: platform_issuers
+  retries: 10
+  delay: 10
+  until: platform_issuers.rc == 0
+  changed_when: "'configured' in platform_issuers.stdout or 'created' in platform_issuers.stdout"
+
+# --- secrets (generated here; they never leave the server) ------------------
+- name: Ensure DB, app and Grafana secrets exist
+  ansible.builtin.command: /opt/specforge/ensure-secrets.sh
+  register: platform_secrets
+  changed_when: "'created' in platform_secrets.stdout"
+
+- name: LLM provider keys (from your shell environment, if set)
+  ansible.builtin.shell: |
+    set -o pipefail
+    k3s kubectl -n specforge create secret generic specforge-llm \
+      --from-env-file=/dev/stdin --dry-run=client -o yaml | k3s kubectl apply -f -
+  args:
+    executable: /bin/bash
+    stdin: |
+      GEMINI_API_KEY={{ gemini_api_key }}
+      GROQ_API_KEY={{ groq_api_key }}
+  when: (gemini_api_key | length > 0) or (groq_api_key | length > 0)
+  register: platform_llm
+  changed_when: "'configured' in platform_llm.stdout or 'created' in platform_llm.stdout"
+  no_log: true
+
+- name: Backup target (bucket written by Terraform into the inventory)
+  ansible.builtin.shell: |
+    set -o pipefail
+    k3s kubectl -n specforge create configmap specforge-backup \
+      --from-literal=bucket={{ backup_bucket | quote }} \
+      --from-literal=namespace={{ oci_namespace | quote }} \
+      --from-literal=region={{ oci_region | quote }} \
+      --from-literal=compartment={{ oci_compartment_id | quote }} \
+      --from-literal=retention_days={{ backup_retention_days }} \
+      --dry-run=client -o yaml | k3s kubectl apply -f -
+  args:
+    executable: /bin/bash
+  register: platform_backup_cm
+  changed_when: "'configured' in platform_backup_cm.stdout or 'created' in platform_backup_cm.stdout"
+
+# --- what GitHub Actions needs (fetched to infra/ansible/out/, git-ignored) --
+- name: Build the deployer kubeconfig (ServiceAccount token, API via SSH tunnel)
+  ansible.builtin.command: /opt/specforge/deployer-kubeconfig.sh
+  changed_when: false
+
+- name: Fetch the deployer kubeconfig
+  ansible.builtin.fetch:
+    src: /etc/specforge/kubeconfig-deployer
+    dest: "{{ local_out_dir }}/kubeconfig-deployer"
+    flat: true
+
+- name: Read the server's SSH host key
+  ansible.builtin.slurp:
+    src: /etc/ssh/ssh_host_ed25519_key.pub
+  register: platform_host_key
+
+- name: Write known_hosts for CD (pins the host key; no trust-on-first-use in CI)
+  ansible.builtin.copy:
+    dest: "{{ local_out_dir }}/known_hosts"
+    mode: "0644"
+    content: "{{ public_hostname }},{{ ansible_host }} {{ (platform_host_key.content | b64decode).split()[:2] | join(' ') }}\n"
+  delegate_to: localhost
+  become: false
+
+- name: Next steps
+  ansible.builtin.debug:
+    msg:
+      - "Set these GitHub secrets (from the repo root):"
+      - "  gh secret set DEPLOY_KUBECONFIG < infra/ansible/out/kubeconfig-deployer"
+      - "  gh secret set DEPLOY_KNOWN_HOSTS < infra/ansible/out/known_hosts"
+      - "  gh secret set DEPLOY_SSH_KEY < ~/.ssh/specforge_deploy"
+      - "  gh variable set DEPLOY_HOST --body {{ public_hostname }}"

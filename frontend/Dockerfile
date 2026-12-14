@@ -16,8 +16,11 @@ ENV API_UPSTREAM=api:8000 \
     NGINX_ENVSUBST_FILTER=API_UPSTREAM
 # Apply Alpine security fixes published after the base image was built
 # (Trivy gates on fixable HIGH/CRITICAL), then drop back to the nginx user.
+# CI passes today's date: the value changes daily, so a warm build cache can
+# never replay an old, unpatched upgrade layer.
+ARG SECURITY_UPGRADE_DATE=unset
 USER root
-RUN apk upgrade --no-cache
+RUN echo "security upgrade: ${SECURITY_UPGRADE_DATE}" && apk upgrade --no-cache
 USER 101
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY security-headers.conf /etc/nginx/security-headers.conf

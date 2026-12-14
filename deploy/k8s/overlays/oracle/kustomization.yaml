@@ -1,0 +1,26 @@
+# Target A: the always-on Oracle Cloud VM (single-node k3s).
+# The public hostname appears in the two patches below; change both together
+# if the DuckDNS subdomain changes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+
+patches:
+  - target:
+      kind: Ingress
+      name: specforge
+    patch: |-
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: specforge-sohum.duckdns.org
+      - op: replace
+        path: /spec/rules/0/host
+        value: specforge-sohum.duckdns.org
+  - target:
+      kind: ConfigMap
+      name: specforge-config
+    patch: |-
+      - op: replace
+        path: /data/CORS_ORIGINS
+        value: '["https://specforge-sohum.duckdns.org"]'
