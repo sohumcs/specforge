@@ -1,6 +1,8 @@
 # SPECForge — Progress
 
-Resume a session by reading this file + `../Web/new-portfolio/SPECFORGE_BUILD_PROMPT.md` (the brief).
+Resume a session by reading this file + the brief (`SPECFORGE_BUILD_PROMPT.md`; on the current laptop it's in `~/Downloads`).
+
+> **2026-12-14: new machine.** The original laptop died. The repo was re-cloned on a fresh Windows 11 PC (8 GB RAM, i5-9400F) and nothing was lost: everything was on GitHub. That machine needs **CPU virtualization enabled in the BIOS** before Docker Desktop and WSL2 can run (ADR-013). Until then the Docker-based backend tests, `make dev`, Playwright and Ansible can't run locally. The old `backend/.env` (Gemini + Groq keys) is gone, so create **new** keys, which also covers the rotation item below.
 
 ## Status
 | Phase | State |
@@ -12,7 +14,7 @@ Resume a session by reading this file + `../Web/new-portfolio/SPECFORGE_BUILD_PR
 | 5. Frontend | ✅ done 2026-11-26: verified in a real browser; 28 Vitest + 280 pytest tests |
 | 6. Local full stack | ✅ done 2026-11-26: compose stack healthy, Playwright 17/17 passing (3 consecutive runs) |
 | 7. CI | ✅ done 2026-11-27: 6/6 checks green on PR #1, branch protection on main |
-| 8. Target A deploy | ⏳ next (needs accounts, see below) |
+| 8. Target A deploy | 🚧 code written + validated offline (2026-12-14); waiting on accounts to apply it (see "Phase 8 — status") |
 | 9–10 | not started |
 
 ## Decisions made by Sohum
@@ -66,6 +68,24 @@ cd backend && python -m venv .venv && .venv/Scripts/pip install -e ".[dev]" && .
 - `frontend/`: landing (animated walkthrough, architecture SVG, samples, demo CTA), login/register, status page, projects, project page with generate + live progress, blueprint workspace (graph, node panel, impact wave, regenerate, quality panel, kanban + roll-ups, outline, exports). Responsive (checked at 375 px) and accessible (jsx-a11y lint, keyboard paths).
 - Checked in a real browser against the real API + worker: demo login → sample graph → select/trace → edit REQ-006 → 4 nodes stale + amber wave → regenerate (LLM) → contradiction resolved, score 92 → 98 → Fix with AI (CRUD) → kanban drag → status page → new brief generated end-to-end (Groq answered after Gemini's per-minute quota).
 - Tests: backend 280 (pytest, 94 % coverage), frontend 28 (Vitest + Testing Library); eslint, tsc, ruff, mypy, bandit clean.
+
+## Phase 8 — status (branch `feat/phase8-oracle-deploy`)
+**Written and checked offline on 2026-12-14:**
+- `infra/terraform/oracle/` (+ `bootstrap/`): compartment, VCN/subnet/IGW, security list (22/80/443 only), A1.Flex 2 OCPU / 12 GB Ubuntu 24.04 VM, backup bucket, dynamic group + bucket-scoped policy (instance principal), generated Ansible inventory. State is in OCI Object Storage (ADR-038). Free-tier limits are enforced by variable validation. `terraform fmt` and `validate` pass, and providers are locked for linux/windows/darwin.
+- `infra/ansible/`: `bootstrap.yml` (admin user) and `site.yml` with roles base, harden (sshd, fail2ban, unattended-upgrades, the tunnel-only `deploy` user), firewall (inserts into Oracle's iptables), duckdns (systemd timer), k3s `v1.37.3+k3s1`, and platform (cert-manager `v1.21.3`, issuers, monitoring, secrets generated on the server, deployer kubeconfig + pinned known_hosts). It parses as YAML; syntax-check and ansible-lint run in CI.
+- `deploy/k8s/`: `base` (postgres StatefulSet, redis, api + HPA, worker, beat, web, Ingress + redirect/HSTS middlewares, default-deny NetworkPolicies, nightly backup CronJob), `overlays/oracle`, `jobs/migrate`, `platform` (namespaces with PSA restricted, Traefik HelmChartConfig, deployer RBAC, Prometheus `v3.17.0` + alert rules, Grafana `v13.4.0` + dashboard), and `ops/restore.sh`. Every kustomization builds with `kubectl kustomize`.
+- `.github/workflows/cd.yml`: native amd64/arm64 builds, then a multi-arch GHCR manifest (:sha, :latest, SBOM + provenance), SSH tunnel, migrate Job, rollout, `backend/scripts/smoke_deploy.py`, and an automatic rollback to the previous SHA. The deploy is skipped cleanly until the secrets exist.
+- `.github/workflows/infra.yml`: terraform fmt/validate/tflint (and plan once OCI secrets exist), kustomize + kubeconform, ansible syntax-check + ansible-lint, shellcheck.
+- Docs: ADR-038 to ADR-044, `docs/RUNBOOK.md`, and the COSTS re-check.
+
+**Not yet proven (the brief's "working means proven" rule applies):**
+- [ ] `terraform apply` against a real tenancy (needs the Oracle account)
+- [ ] Ansible against the VM (needs the VM + WSL on the new laptop)
+- [ ] First CD run green: live URL returns 200 and the smoke test passes
+- [ ] Rollback demo (`force_smoke_failure`) run once, with the result recorded here
+- [ ] Backup CronJob run, then `restore.sh latest` drill
+- [ ] UptimeRobot monitors + README badges
+- [ ] Backend pytest and Playwright on the new laptop (blocked on BIOS virtualization)
 
 ## Phase 7 — what exists
 - `.github/workflows/ci.yml`: backend / frontend / secrets / images (Trivy, x2) / e2e. All third-party actions SHA-pinned, read-only token. Details: ADR-036.
@@ -123,5 +143,5 @@ Torch comes from the CPU index: `pip install torch --index-url https://download.
 | Phase 8 | Oracle Cloud Free Tier account + API signing key; DuckDNS (sign in with GitHub) + token; UptimeRobot free account |
 | Phase 9 | Confirm the AWS student account type; sign in and generate credentials when we get there |
 
-## Next: Phase 8 (Target A: always-on free deploy)
-**Sohum first:** rotate the Gemini key; create an Oracle Cloud Free Tier account + API signing key; DuckDNS account + subdomain + token; UptimeRobot account. Then: Terraform (OCI provider: VCN, subnet, security list, A1.Flex 2 OCPU/12 GB VM, reserved IP), Ansible (harden: non-root user, SSH keys only, ufw, fail2ban, unattended-upgrades; install k3s), k8s manifests (kustomize), cert-manager + Let's Encrypt, CD workflow (multi-arch GHCR images, deploy, smoke test, automatic rollback), Prometheus + Grafana, nightly pg_dump to OCI Object Storage with a tested restore.
+## Next: finish Phase 8 (apply it for real)
+**Sohum first:** enable virtualization in the BIOS (then install Docker Desktop + WSL Ubuntu); create new Gemini + Groq keys; create an Oracle Cloud Free Tier account + API signing key; create a DuckDNS account and the subdomain `specforge-sohum` (if that name is taken, change it in `deploy/k8s/overlays/oracle/kustomization.yaml` and `infra/ansible/group_vars/specforge.yml`); create an UptimeRobot account. Then follow `docs/RUNBOOK.md` section 1 and tick off the "Not yet proven" list above.

@@ -80,7 +80,8 @@ All model pages were verified on Hugging Face on 2026-11-26. The exact spaCy mod
 
 ## ADR-013 — Local tooling on Windows: run `make`/Ansible from WSL Ubuntu
 **Context.** This machine has Docker, Terraform, kubectl, gh, Python 3.13 and Node 22. `make` and Ansible aren't installed on Windows, and Ansible has no native Windows control node.
-**Decision.** Document `make dev` for Linux/macOS/WSL (WSL Ubuntu is installed here) and provide a `scripts/dev.ps1` equivalent. Ansible runs from WSL or from CI.
+**Decision.** Document `make dev` for Linux/macOS/WSL (WSL Ubuntu is installed here) and provide a `scripts/dev.ps1` equivalent. Ansible runs from WSL. CI only lints and syntax-checks it (ADR-040 explains why CI never applies it).
+**Update 2026-12-14.** The original laptop failed, and work moved to a new Windows 11 machine. That machine has CPU virtualization disabled in firmware, and both WSL2 and Docker Desktop need it, so it has to be switched on in the BIOS before `make dev`, Docker-based tests or Ansible can run there.
 
 ## ADR-014 — Sync SQLAlchemy 2.0 + psycopg 3, shared by API and workers
 **Status:** Accepted · 2026-11-26 (Phase 2)
@@ -198,3 +199,43 @@ Mutating jobs (generate, fix, regenerate) are serialised per blueprint (`409 JOB
 ## ADR-037 — Branch protection on main
 **Decision.** `main` requires a pull request with **1 approving review** and all six CI checks passing on an up-to-date branch. Stale approvals are dismissed on new commits, conversations must be resolved, and force-pushes and deletion are blocked.
 **Trade-off (solo repo).** GitHub doesn't let you approve your own PR, so `enforce_admins` is **off**: the repository owner can merge after CI is green. Everyone else, including Dependabot, must get a review. If a second maintainer joins, turn `enforce_admins` on.
+
+## ADR-038 — Terraform state in OCI Object Storage (native `oci` backend)
+**Status:** Accepted · 2026-12-14 (Phase 8)
+**Context.** The previous development laptop died mid-project. Any state kept only on a laptop would have died with it, including Terraform state for a live VM.
+**Decision.** The main Oracle stack uses Terraform's native **`oci` backend**. It locks state by writing a `.lock` object with `If-None-Match`, so two applies can't race. A tiny `bootstrap/` config with local state creates the **versioned** state bucket once. Losing that bootstrap state is harmless, because the bucket can be re-imported. Backend settings live in a git-ignored `backend.hcl`, and the API signing key stays in `~/.oci/config`.
+**Rejected.** Local state (single point of failure). The S3-compatible backend (needs an extra Customer Secret Key). Terraform Cloud (another account, and a third party holding infra state).
+
+## ADR-039 — Ephemeral public IP + DuckDNS refresh timer
+**Decision.** The VM gets an **ephemeral** public IP. That IP survives reboots and stop/start and only changes if the instance is terminated. A systemd timer on the host calls the DuckDNS update API every 5 minutes without an `ip=` parameter, so DuckDNS records whatever address the request came from. A rebuilt VM fixes its own DNS.
+**Rejected.** A reserved public IP. Oracle's Always Free page (checked 2026-12-14) doesn't list reserved IPs as Always Free, and ground rule 2 says not to assume. Updating DNS from Terraform was also rejected, because it couples state to a third-party API and needs the token on the laptop.
+
+## ADR-040 — Deploy path: SSH tunnel + restricted ServiceAccount; secrets never leave the server
+**Decision.**
+- **k3s API (6443) is never public.** CD opens `ssh -L 6443:127.0.0.1:6443 deploy@host`. The `deploy` user has no shell (`nologin`), and its key is `restrict,port-forwarding,permitopen="127.0.0.1:6443"`. sshd repeats this in a `Match User deploy` block (`PermitOpen`, `ForceCommand nologin`, no TTY). The host key is pinned in a secret, so CI never trusts on first use.
+- **CD's Kubernetes identity is the `deployer` ServiceAccount.** It is a namespaced Role that can apply the app's own kinds, watch rollouts and delete the migrate Job. It **cannot** read or write Secrets, exec into pods, or touch RBAC or other namespaces. A leaked GitHub secret therefore gives an attacker "redeploy SPECForge images", not "own the cluster".
+- **The cluster generates its own secrets.** Ansible creates the DB password, JWT secret and Grafana password on the server with `openssl rand`. They never transit the laptop or GitHub. LLM keys are the only secrets that come from outside: they're read from the operator's shell environment and piped to `kubectl` with `no_log`. k3s encrypts Secrets at rest (`secrets-encryption: true`).
+- **Firewall in two layers.** The OCI security list allows only 22/80/443 and ICMP 3/4. On the host, Oracle's iptables baseline stays: it ends in REJECT and protects the iSCSI/metadata rules Oracle tells you not to touch. Ansible only *inserts* accepts for 80/443 and the k3s pod/service CIDRs. We don't use ufw, because Oracle warns against it on these images. SSH is open to the world because GitHub-hosted runner IPs aren't fixed, so it's keys only, `MaxAuthTries 3`, and fail2ban.
+- Namespaces enforce **Pod Security "restricted"**. Every pod runs non-root, with a read-only root FS where the image allows it, all capabilities dropped and RuntimeDefault seccomp. A default-deny **NetworkPolicy** opens only traefik→web→api, backend→postgres/redis and prometheus→metrics.
+**Rejected.** Exposing 6443 with a token (one leaked token plus an internet-facing API server). Self-hosted runner on the VM (CI code would run on prod). Running Ansible from CI (would put an admin SSH key in GitHub).
+
+## ADR-041 — TLS: HTTP-01 via Traefik, per-route HTTPS redirect, real client IPs
+**Decision.** cert-manager `v1.21.3` comes from its pinned release manifest. Two ClusterIssuers (Let's Encrypt staging and prod) use the HTTP-01 solver on the `traefik` ingress class. The HTTP→HTTPS redirect is a Traefik **Middleware on the app's own route**, not an entrypoint-wide redirect, so cert-manager's challenge route on :80 is never redirected and renewals can't break. HSTS is a second middleware. Traefik's Service uses `externalTrafficPolicy: Local`, so klipper-lb doesn't SNAT visitors to the node IP. Without that, every visitor would share one per-IP rate-limit bucket.
+**Rejected.** DNS-01 through DuckDNS (needs a cert-manager webhook and puts the DuckDNS token in the cluster).
+
+## ADR-042 — Monitoring alerts: rules in Prometheus, e-mail through UptimeRobot
+**Decision.** Prometheus `v3.17.0` (7-day / 4 GB retention) has alert rules for API or worker down, 5xx ratio, p95 latency, failing jobs, LLM fallbacks to demo, and containers near their memory limit. They show in Prometheus `/alerts` and on the provisioned Grafana `v13.4.0` dashboard. **E-mail** alerting is UptimeRobot, which checks the public site independently. Grafana isn't public: it's reached over an SSH tunnel.
+**Rejected.** Alertmanager with SMTP. Free SMTP relays need yet another account and an app password stored in the cluster, and UptimeRobot already e-mails when the site is down, which is the alert that matters for a demo. This is the first thing to add if the project gets real users.
+
+## ADR-043 — Backups: nightly pg_dump → OCI Object Storage via instance principal
+**Decision.** A CronJob runs at 02:30 UTC. `pg_dump -Fc` runs in an init container and is checked with `pg_restore --list`. Then `rclone` uploads to the backups bucket and deletes objects older than 14 days. rclone authenticates as the VM's **instance principal**: a Terraform-managed dynamic group with a policy scoped to that one bucket. There is no storage key anywhere. `deploy/k8s/ops/restore.sh` lists backups and restores one: it scales the writers to 0, runs a one-off restore Job, then scales back up.
+**Rejected.** An Object Storage lifecycle policy for retention (needs a tenancy policy for the Object Storage service itself). Customer Secret Keys with the S3 API (a static credential to leak and rotate).
+
+## ADR-044 — CD: native per-arch builds, SHA-pinned releases, migrate first, roll back by SHA
+**Decision.**
+- CD runs only after **CI succeeded on `main`** (`workflow_run`), or by hand.
+- Images build **natively** on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64; free for public repos), are pushed by digest, and are merged into one multi-arch manifest tagged `:<sha>` and `:latest`, with SBOM and provenance attestations.
+- Every release is a generated overlay pinning **the commit SHA**, never `:latest`. **Rollback** re-renders the previous SHA, applies it, and smoke-tests it again. The job still fails, so a rolled-back release shows red.
+- The **migrate Job runs before any pod changes**. If it fails, nothing rolls out. Migrations must be backward compatible (expand → migrate → contract), because a rollback only rolls back pods.
+- The **smoke test** (`backend/scripts/smoke_deploy.py`, stdlib only) checks TLS + HSTS, `/ready`, that `/api/v1/status` reports the *new* commit with a warm worker, and the demo login (< 10 s) into a populated sandbox. It spends no LLM quota. `workflow_dispatch` → `force_smoke_failure` demonstrates the rollback on demand.
+- In k8s the API runs **one uvicorn process per pod** and scales by HPA (1–3). That also makes each pod's `/metrics` complete, because `prometheus_client` registries are per process.

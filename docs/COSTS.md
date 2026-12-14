@@ -2,13 +2,15 @@
 
 Every service below was checked on the provider's **own** page on **2026-11-26**. Free tiers change, so re-check before relying on them and update this table.
 
+**Re-checked 2026-12-14 (Phase 8):** the Oracle Always Free page is unchanged: A1 = 1,500 OCPU-h + 9,000 GB-h/month (2 OCPU / 12 GB), 200 GB block storage, 20 GB Object Storage, 10 TB egress, idle reclamation at p95 < 20 % over 7 days, and A1 only in the home region. The page does **not** list reserved public IPs, so we use the instance's ephemeral IP (ADR-039). Terraform variable validation refuses any shape above 2 OCPU / 12 GB / 200 GB, so a typo can't create something billable.
+
 | Service | Use | Free terms found (2026-11-26) | Source | Monthly cost |
 |---|---|---|---|---|
 | Oracle Cloud Always Free, Ampere A1 | Target A VM (k3s, whole stack) | 1,500 OCPU-h + 9,000 GB-h/month = **2 OCPU / 12 GB**. Was 4 OCPU / 24 GB until 2026. Idle instances (p95 CPU, net and mem all < 20 % for 7 days) may be reclaimed | [docs.oracle.com — Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/resourceref.htm) | $0 |
 | Oracle block volume | boot + Postgres PV | 200 GB total (boot + block), 5 backups | same | $0 |
 | Oracle Object Storage | nightly `pg_dump` backups | 20 GB, 50k API requests/month | same | $0 |
 | Oracle egress | traffic | 10 TB/month | same | $0 |
-| GitHub Actions | CI/CD | Standard GitHub-hosted runners free in **public** repos | [docs.github.com — Actions billing](https://docs.github.com/en/billing/managing-billing-for-github-actions/about-billing-for-github-actions) | $0 (public repo) |
+| GitHub Actions | CI/CD (incl. `ubuntu-24.04-arm` for native arm64 builds) | Standard GitHub-hosted runners free in **public** repos | [docs.github.com — Actions billing](https://docs.github.com/en/billing/managing-billing-for-github-actions/about-billing-for-github-actions) | $0 (public repo) |
 | GHCR | container images | "free for public packages"; inbound transfer free | [docs.github.com — Packages billing](https://docs.github.com/en/billing/managing-billing-for-your-products/managing-billing-for-github-packages/about-billing-for-github-packages) | $0 (public) |
 | Google Gemini API | primary LLM | Free tier on Flash / Flash-Lite (e.g. `gemini-3.5-flash-lite`, `gemini-3.8-flash`); no billing needed; per-model RPM/RPD shown only in AI Studio; **free-tier content may be used to improve Google products** | [aistudio.google.com/docs/pricing](https://aistudio.google.com/docs/pricing), [/docs/rate-limits](https://aistudio.google.com/docs/rate-limits) | $0 |
 | Groq API | secondary LLM | Free plan. **Measured from response headers 2026-11-26:** `openai/gpt-oss-120b` = 1,000 requests/day, 8,000 tokens/min (reasoning tokens count). Over-limit → HTTP 429, never a charge | [console.groq.com/docs/rate-limits](https://console.groq.com/docs/rate-limits) | $0 |
