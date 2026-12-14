@@ -29,6 +29,9 @@ updates:
         update-types: [version-update:semver-major]
       - dependency-name: "@eslint/js"
         update-types: [version-update:semver-major]
+      # Types track the Node major we actually run (22 LTS), not the newest.
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
 
   # Keeps the SHA-pinned actions current (the pin comment shows the tag).
   - package-ecosystem: github-actions
@@ -45,6 +48,11 @@ updates:
   - package-ecosystem: docker
     directory: /frontend
     schedule: { interval: weekly, day: monday }
+    ignore:
+      # Node majors are chosen deliberately (LTS only) together with
+      # NODE_VERSION in ci.yml; odd-numbered majors never become LTS.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: terraform
     directories: [/infra/terraform/oracle, /infra/terraform/oracle/bootstrap]
@@ -54,7 +62,20 @@ updates:
   - package-ecosystem: docker
     directories: [/deploy/k8s/base, /deploy/k8s/platform/monitoring]
     schedule: { interval: weekly, day: monday }
+    ignore:
+      # Data stores change major version on purpose, in compose and k8s
+      # together: Redis 8 changed its license, and a Postgres major needs a
+      # dump/restore (deploy/k8s/ops/restore.sh), not just a new tag.
+      - dependency-name: redis
+        update-types: [version-update:semver-major]
+      - dependency-name: pgvector/pgvector
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly, day: monday }
+    ignore: # same reasons as the k8s entry above
+      - dependency-name: redis
+        update-types: [version-update:semver-major]
+      - dependency-name: pgvector/pgvector
+        update-types: [version-update:semver-major]
