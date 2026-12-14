@@ -1,0 +1,138 @@
+# Infrastructure checks on every PR that touches infra or deploy code:
+# Terraform (fmt, validate, tflint, plan when credentials exist), Kubernetes
+# manifests (kustomize build + kubeconform schema validation), Ansible
+# (syntax-check + ansible-lint) and shellcheck. Nothing here applies anything.
+
+name: Infra
+
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+      - "deploy/**"
+      - "scripts/**"
+      - ".github/workflows/infra.yml"
+      - ".github/workflows/cd.yml"
+  push:
+    branches: [main]
+    paths: ["infra/**", "deploy/**", "scripts/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infra-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  terraform:
+    name: Terraform (${{ matrix.dir }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [infra/terraform/oracle, infra/terraform/oracle/bootstrap]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v0.66.0
+      - run: terraform fmt -check -recursive -diff
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - run: |
+          tflint --init --config "$GITHUB_WORKSPACE/infra/terraform/.tflint.hcl"
+          tflint --config "$GITHUB_WORKSPACE/infra/terraform/.tflint.hcl" --format compact
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # tflint plugin downloads (rate limits)
+      # A real plan needs OCI credentials; it runs only once they are added as
+      # secrets (RUNBOOK "Terraform plan in CI"). Until then validate is the gate.
+      - name: Plan (when OCI credentials are configured)
+        if: matrix.dir == 'infra/terraform/oracle' && github.event_name == 'pull_request'
+        env:
+          OCI_CONFIG: ${{ secrets.OCI_CLI_CONFIG }}
+          OCI_KEY: ${{ secrets.OCI_CLI_KEY }}
+          TF_BACKEND: ${{ secrets.TF_BACKEND_HCL }}
+          TF_VARS: ${{ secrets.TF_VARS }}
+        run: |
+          if [ -z "$OCI_CONFIG" ] || [ -z "$OCI_KEY" ]; then
+            echo "::notice::OCI credentials not configured; skipping terraform plan."
+            exit 0
+          fi
+          install -m 700 -d ~/.oci ~/.ssh
+          printf '%s\n' "$OCI_KEY" > ~/.oci/key.pem && chmod 600 ~/.oci/key.pem
+          printf '%s\n' "$OCI_CONFIG" | sed "s#^key_file=.*#key_file=$HOME/.oci/key.pem#" > ~/.oci/config
+          printf '%s\n' "$TF_BACKEND" > backend.hcl
+          printf '%s\n' "$TF_VARS" > terraform.tfvars
+          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519 # plan only reads the public key
+          terraform init -input=false -reconfigure -backend-config=backend.hcl -lock=false
+          terraform plan -input=false -lock=false -refresh=true -no-color
+
+  manifests:
+    name: Kubernetes manifests (kustomize + kubeconform)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kubeconform (Go module checksum-verified)
+        run: go install github.com/yannh/kubeconform/cmd/kubeconform@v0.8.0
+      - name: Render every kustomization (incl. a sample release overlay)
+        run: |
+          scripts/cd-overlay.sh 0123456789abcdef0123456789abcdef01234567 https://github.com/x/y/actions/runs/1
+          mkdir -p /tmp/rendered
+          for k in overlays/oracle overlays/_release overlays/_release-jobs jobs platform; do
+            kubectl kustomize "deploy/k8s/$k" > "/tmp/rendered/$(echo "$k" | tr / _).yaml"
+          done
+          ls -l /tmp/rendered
+      - name: Validate against Kubernetes + CRD schemas
+        run: |
+          ~/go/bin/kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            -skip HelmChartConfig \
+            /tmp/rendered/*.yaml
+
+  ansible:
+    name: Ansible (syntax-check + ansible-lint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/ansible
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install "ansible-core==2.22.1" "ansible-lint==26.11.1"
+      - run: ansible-galaxy collection install -r requirements.yml
+      - name: Syntax check (example inventory)
+        run: |
+          cp inventory/oracle.ini.example inventory/oracle.ini
+          ansible-playbook --syntax-check bootstrap.yml site.yml
+      - run: ansible-lint --profile production bootstrap.yml site.yml
+
+  shell:
+    name: shellcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck scripts/*.sh deploy/k8s/ops/*.sh

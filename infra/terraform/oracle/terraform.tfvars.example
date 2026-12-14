@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. No secrets live here:
+# the API signing key stays in ~/.oci/config.
+tenancy_ocid        = "ocid1.tenancy.oc1..xxxxxxxx"
+region              = "ap-mumbai-1" # your HOME region
+config_file_profile = "DEFAULT"
+ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+# availability_domain_index = 1   # if AD 0 says "Out of host capacity"

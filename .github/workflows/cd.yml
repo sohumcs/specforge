@@ -1,0 +1,251 @@
+# Continuous delivery to Target A (the always-on Oracle Cloud VM, k3s).
+#
+#   CI green on main ─► build arm64 + amd64 images natively ─► multi-arch
+#   manifests on GHCR (:<sha>, :latest) ─► SSH tunnel ─► migrate Job ─► apply
+#   ─► wait for rollout ─► smoke test ─► (on failure) automatic rollback to
+#   the previous image + smoke test of the rollback.
+#
+# Security notes (ADR-040)
+# * Deploys as the "deployer" ServiceAccount: one namespace, no Secrets, no
+#   exec, no RBAC. Its token reaches the k3s API only through an SSH tunnel;
+#   the SSH key can do nothing but forward to 127.0.0.1:6443, and the host key
+#   is pinned (DEPLOY_KNOWN_HOSTS), so there is no trust-on-first-use.
+# * Runs only for commits that passed CI on main (workflow_run), or by hand.
+# * Third-party actions pinned to commit SHAs, like ci.yml.
+#
+# Needs: secrets DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS, DEPLOY_KUBECONFIG and the
+# variable DEPLOY_HOST (Ansible prints the commands to set them). Until they
+# exist the deploy job is skipped, so main stays green before the VM is up.
+
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force_smoke_failure:
+        description: "Fail the smoke test on purpose (demonstrates automatic rollback)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-production
+  cancel-in-progress: false # never interrupt a rollout half-way
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/specforge
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.image }} (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [backend, web]
+        arch: [amd64, arm64]
+    # Native runners per architecture: emulating arm64 under QEMU makes the
+    # torch install take most of an hour (ADR-011).
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+      - name: Free disk space (torch image layers are large)
+        if: matrix.image == 'backend'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.image == 'web' && 'frontend' || 'backend' }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: GIT_SHA=${{ env.SHA }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.SHA }}
+          outputs: type=image,name=${{ env.IMAGE_PREFIX }}-${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=cd-${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=cd-${{ matrix.image }}-${{ matrix.arch }},mode=max
+          provenance: mode=max
+          sbom: true
+      - name: Record the digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: /tmp/digests/*
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish ${{ matrix.image }} manifest (:sha, :latest)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        image: [backend, web]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: /tmp/digests
+          pattern: digest-${{ matrix.image }}-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create the multi-arch manifest
+        working-directory: /tmp/digests
+        env:
+          IMAGE: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}
+        run: |
+          docker buildx imagetools create -t "$IMAGE:$SHA" -t "$IMAGE:latest" \
+            $(printf "$IMAGE@sha256:%s " *)
+          docker buildx imagetools inspect "$IMAGE:$SHA"
+
+  deploy:
+    name: Deploy to Oracle k3s + smoke test (+ rollback)
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment:
+      name: production
+      url: https://${{ vars.DEPLOY_HOST }}
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      KUBECONFIG: ${{ github.workspace }}/.kube/config
+    steps:
+      - name: Deployment configured?
+        id: configured
+        env:
+          HAS_KEY: ${{ secrets.DEPLOY_SSH_KEY != '' }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ "$HAS_KEY" != "true" ]; then
+            echo "::notice::Deploy target not configured yet (see docs/RUNBOOK.md); images were published, deploy skipped."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.configured.outputs.ok == 'true'
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+
+      - name: Open the SSH tunnel to the k3s API
+        if: steps.configured.outputs.ok == 'true'
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          KUBECONFIG_CONTENT: ${{ secrets.DEPLOY_KUBECONFIG }}
+        run: |
+          install -m 700 -d ~/.ssh "$(dirname "$KUBECONFIG")"
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf '%s\n' "$KUBECONFIG_CONTENT" > "$KUBECONFIG" && chmod 600 "$KUBECONFIG"
+          ssh -i ~/.ssh/deploy -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
+              -o ServerAliveInterval=30 -N -f -L 6443:127.0.0.1:6443 "deploy@$DEPLOY_HOST"
+          for _ in $(seq 1 15); do kubectl version >/dev/null 2>&1 && break; sleep 2; done
+          kubectl version
+          kubectl auth can-i --list | head -n 40
+
+      - name: Remember the running version (rollback target)
+        if: steps.configured.outputs.ok == 'true'
+        id: previous
+        run: |
+          prev=$(kubectl get deploy api -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+          tag="${prev##*:}"
+          echo "running: ${prev:-none}"
+          if [ -n "$prev" ] && [ "$tag" != "$SHA" ]; then echo "tag=$tag" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Render the release overlays (image tag + CI run link)
+        if: steps.configured.outputs.ok == 'true'
+        run: scripts/cd-overlay.sh "$SHA" "$RUN_URL"
+
+      - name: Run database migrations (Job, before any pod changes)
+        if: steps.configured.outputs.ok == 'true'
+        run: |
+          kubectl delete job migrate --ignore-not-found --wait=true
+          kubectl apply -k deploy/k8s/overlays/_release-jobs
+          if ! kubectl wait --for=condition=complete job/migrate --timeout=600s; then
+            kubectl logs job/migrate --tail=200 || true
+            echo "::error::Migration failed; nothing was rolled out."
+            exit 1
+          fi
+          kubectl logs job/migrate --tail=50
+
+      - name: Roll out
+        if: steps.configured.outputs.ok == 'true'
+        id: rollout
+        run: |
+          kubectl apply -k deploy/k8s/overlays/_release
+          for r in statefulset/postgres deploy/redis deploy/api deploy/worker deploy/beat deploy/web; do
+            kubectl rollout status "$r" --timeout=600s
+          done
+
+      - name: Smoke test
+        if: steps.configured.outputs.ok == 'true'
+        id: smoke
+        run: |
+          python3 backend/scripts/smoke_deploy.py "https://$DEPLOY_HOST" --expect-sha "$SHA" \
+            ${{ inputs.force_smoke_failure && '--force-fail' || '' }}
+
+      - name: Automatic rollback to ${{ steps.previous.outputs.tag || 'previous' }}
+        if: failure() && steps.configured.outputs.ok == 'true' && steps.previous.outputs.tag != '' && steps.rollout.outcome != 'skipped'
+        env:
+          PREV: ${{ steps.previous.outputs.tag }}
+        run: |
+          echo "::warning::Rolling back to $PREV"
+          scripts/cd-overlay.sh "$PREV" "$RUN_URL"
+          kubectl apply -k deploy/k8s/overlays/_release
+          for r in deploy/api deploy/worker deploy/beat deploy/web; do
+            kubectl rollout status "$r" --timeout=600s
+          done
+          python3 backend/scripts/smoke_deploy.py "https://$DEPLOY_HOST" --expect-sha "$PREV"
+          {
+            echo "## Rolled back"
+            echo "Release \`${SHA:0:12}\` failed its smoke test; production is back on \`${PREV:0:12}\` and that version passed the smoke test again."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summary
+        if: success() && steps.configured.outputs.ok == 'true'
+        run: |
+          {
+            echo "## Deployed \`${SHA:0:12}\`"
+            echo "https://$DEPLOY_HOST is serving this commit; smoke test passed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Close the tunnel
+        if: always()
+        run: pkill -f "ssh .*-L 6443:127.0.0.1:6443" || true

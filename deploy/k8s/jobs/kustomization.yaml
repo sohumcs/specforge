@@ -1,0 +1,13 @@
+# One-shot Job run by CD *before* the new pods roll out: alembic upgrade head.
+# Migrations must be backward compatible with the previous release (expand →
+# migrate → contract), because an automatic rollback only rolls back the pods.
+# No seed job: demo login self-heals an empty sandbox and beat resets it nightly.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: specforge
+resources:
+  - migrate.yaml
+images:
+  - name: specforge-backend
+    newName: ghcr.io/sohumcs/specforge-backend
+    newTag: latest

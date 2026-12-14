@@ -1,0 +1,27 @@
+# Tunes the Traefik that k3s bundles (k3s's Helm controller merges these values).
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    service:
+      spec:
+        # Keep the real client IP (klipper-lb would otherwise SNAT it to the
+        # node IP), so per-IP rate limits see visitors, not the node.
+        externalTrafficPolicy: Local
+    logs:
+      access:
+        enabled: true
+        format: json
+    deployment:
+      podAnnotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 192Mi

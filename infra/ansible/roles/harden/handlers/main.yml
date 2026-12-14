@@ -1,0 +1,11 @@
+- name: Reload sshd
+  ansible.builtin.service:
+    name: ssh
+    # restarted, not reloaded: Ubuntu 24.04 socket-activates sshd, and a reload
+    # fails if the service is idle. Open sessions survive a restart.
+    state: restarted
+
+- name: Restart fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    state: restarted

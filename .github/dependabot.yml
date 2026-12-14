@@ -46,6 +46,15 @@ updates:
     directory: /frontend
     schedule: { interval: weekly, day: monday }
 
+  - package-ecosystem: terraform
+    directories: [/infra/terraform/oracle, /infra/terraform/oracle/bootstrap]
+    schedule: { interval: weekly, day: monday }
+
+  # Image tags in the k8s manifests (Prometheus, Grafana, rclone, ...).
+  - package-ecosystem: docker
+    directories: [/deploy/k8s/base, /deploy/k8s/platform/monitoring]
+    schedule: { interval: weekly, day: monday }
+
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly, day: monday }

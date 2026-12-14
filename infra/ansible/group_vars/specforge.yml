@@ -1,0 +1,29 @@
+# Non-secret settings. Secrets come from environment variables on the machine
+# running Ansible (never from files in the repo):
+#   DUCKDNS_TOKEN   required  DuckDNS account token
+#   ACME_EMAIL      required  Let's Encrypt expiry notices
+#   GEMINI_API_KEY  optional  LLM provider keys; without them the live demo
+#   GROQ_API_KEY    optional  still works through cache + DemoProvider
+# Secrets the cluster itself needs (DB password, JWT secret, Grafana admin)
+# are generated ON the server and never leave it.
+
+admin_user: ops
+admin_ssh_pubkey_file: "~/.ssh/id_ed25519.pub"
+deploy_ssh_pubkey_file: "~/.ssh/specforge_deploy.pub"
+
+public_hostname: specforge-sohum.duckdns.org
+duckdns_subdomain: "{{ public_hostname | regex_replace('\\.duckdns\\.org$', '') }}"
+
+# Pinned versions (checked 2026-12-14; bump deliberately, see RUNBOOK).
+k3s_version: v1.37.3+k3s1
+cert_manager_version: v1.21.3
+
+backup_retention_days: 14
+
+repo_root: "{{ playbook_dir }}/../.."
+local_out_dir: "{{ playbook_dir }}/out"
+
+duckdns_token: "{{ lookup('ansible.builtin.env', 'DUCKDNS_TOKEN') }}"
+acme_email: "{{ lookup('ansible.builtin.env', 'ACME_EMAIL') }}"
+gemini_api_key: "{{ lookup('ansible.builtin.env', 'GEMINI_API_KEY') }}"
+groq_api_key: "{{ lookup('ansible.builtin.env', 'GROQ_API_KEY') }}"

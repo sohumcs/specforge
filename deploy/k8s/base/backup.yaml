@@ -1,0 +1,99 @@
+# Nightly logical backup: pg_dump (custom format) -> OCI Object Storage.
+# Auth is the VM's *instance principal* (Terraform: dynamic group + a policy
+# scoped to the one bucket), so there is no storage key anywhere.
+# The ConfigMap "specforge-backup" (bucket, namespace, region, compartment) is
+# written by Ansible from the Terraform outputs.
+# Restore: deploy/k8s/ops/restore.sh (RUNBOOK "Restore the database").
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: pg-backup
+spec:
+  schedule: "30 2 * * *" # 02:30 UTC, before the 03:00 sandbox reset
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: pg-backup
+            specforge/db-client: "true"
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: dump
+              image: pgvector/pgvector:pg16
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  f="/backup/specforge-$(date -u +%Y%m%dT%H%M%SZ).dump"
+                  pg_dump --format=custom --no-owner -h postgres -U specforge -d specforge -f "$f"
+                  # A dump that pg_restore can't list is not a backup.
+                  pg_restore --list "$f" >/dev/null
+                  ls -l /backup
+              env:
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: specforge-db
+                      key: password
+              resources:
+                requests: { cpu: 50m, memory: 64Mi }
+                limits: { memory: 256Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+          containers:
+            - name: upload
+              image: rclone/rclone:1.76.1
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  rclone copy /backup "oos:${BUCKET}/postgres" --no-traverse -v
+                  rclone delete "oos:${BUCKET}/postgres" --min-age "${RETENTION_DAYS}d" -v
+                  rclone lsl "oos:${BUCKET}/postgres"
+              env:
+                - { name: HOME, value: /tmp }
+                - { name: RCLONE_CONFIG, value: /tmp/rclone.conf }
+                - { name: RCLONE_CONFIG_OOS_TYPE, value: oracleobjectstorage }
+                - { name: RCLONE_CONFIG_OOS_PROVIDER, value: instance_principal_auth }
+                - name: RCLONE_CONFIG_OOS_NAMESPACE
+                  valueFrom: { configMapKeyRef: { name: specforge-backup, key: namespace } }
+                - name: RCLONE_CONFIG_OOS_COMPARTMENT
+                  valueFrom: { configMapKeyRef: { name: specforge-backup, key: compartment } }
+                - name: RCLONE_CONFIG_OOS_REGION
+                  valueFrom: { configMapKeyRef: { name: specforge-backup, key: region } }
+                - name: BUCKET
+                  valueFrom: { configMapKeyRef: { name: specforge-backup, key: bucket } }
+                - name: RETENTION_DAYS
+                  valueFrom: { configMapKeyRef: { name: specforge-backup, key: retention_days } }
+              resources:
+                requests: { cpu: 50m, memory: 64Mi }
+                limits: { memory: 256Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: backup
+              emptyDir: { sizeLimit: 2Gi }
+            - name: tmp
+              emptyDir: {}

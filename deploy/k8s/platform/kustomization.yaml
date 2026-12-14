@@ -1,0 +1,23 @@
+# Cluster-wide pieces, applied by Ansible as cluster admin (role "platform"):
+# namespaces, the restricted CD identity, Traefik tuning, and monitoring.
+# cert-manager itself is installed from its pinned upstream manifest, and the
+# ClusterIssuers are templated by Ansible (they carry the ACME e-mail).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - traefik-config.yaml
+  - deployer-rbac.yaml
+  - monitoring/prometheus.yaml
+  - monitoring/grafana.yaml
+
+configMapGenerator:
+  - name: prometheus-config
+    namespace: monitoring
+    files:
+      - prometheus.yml=monitoring/prometheus.yml
+      - alerts.yml=monitoring/alerts.yml
+  - name: grafana-dashboards
+    namespace: monitoring
+    files:
+      - specforge.json=monitoring/dashboard-specforge.json

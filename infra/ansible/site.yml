@@ -1,0 +1,22 @@
+# Idempotent; safe to re-run any time:
+#   ansible-playbook site.yml                 # everything
+#   ansible-playbook site.yml --tags platform # just the cluster add-ons
+- name: Configure the SPECForge server
+  hosts: specforge
+  remote_user: "{{ admin_user }}"
+  become: true
+  pre_tasks:
+    - name: Required secrets are present in the environment
+      ansible.builtin.assert:
+        that:
+          - duckdns_token | length > 0
+          - acme_email | length > 0
+        fail_msg: "Set DUCKDNS_TOKEN and ACME_EMAIL in your shell first (see RUNBOOK)."
+      tags: [always]
+  roles:
+    - { role: base, tags: [base] }
+    - { role: harden, tags: [harden] }
+    - { role: firewall, tags: [firewall] }
+    - { role: duckdns, tags: [duckdns] }
+    - { role: k3s, tags: [k3s] }
+    - { role: platform, tags: [platform] }

@@ -20,5 +20,11 @@ test-results/
 !*.tfvars.example
 kubeconfig*
 *.pem
+backend.hcl
+infra/ansible/inventory/*.ini
+infra/ansible/out/
+deploy/k8s/overlays/_release*/
+infra/ansible/vars/secrets.yml
+*.key
 .DS_Store
 *.egg-info/

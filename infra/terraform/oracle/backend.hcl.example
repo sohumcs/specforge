@@ -1,0 +1,6 @@
+# Copy to backend.hcl (git-ignored); the bootstrap config prints the real values.
+bucket              = "specforge-tfstate"
+namespace           = "your-object-storage-namespace"
+region              = "ap-mumbai-1"
+key                 = "oracle/terraform.tfstate"
+config_file_profile = "DEFAULT"

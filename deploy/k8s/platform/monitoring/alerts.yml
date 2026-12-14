@@ -1,0 +1,58 @@
+# Alert rules, visible in Prometheus (/alerts) and on the Grafana dashboard.
+# External "is it up?" alerting to e-mail is UptimeRobot (ADR-010, ADR-042).
+groups:
+  - name: specforge
+    rules:
+      - alert: ApiDown
+        expr: absent(up{app="api"} == 1)
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: No healthy API pod is being scraped
+
+      - alert: WorkerDown
+        expr: absent(up{app="worker"} == 1)
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: The Celery worker is not exposing metrics (jobs will queue)
+
+      - alert: HighServerErrorRate
+        expr: |
+          sum(rate(specforge_http_requests_total{status=~"5.."}[10m]))
+            / clamp_min(sum(rate(specforge_http_requests_total[10m])), 0.001) > 0.05
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: More than 5% of API responses are 5xx
+
+      - alert: SlowApi
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(specforge_http_request_duration_seconds_bucket{route!~".*/events"}[10m]))) > 2
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: API p95 latency above 2 s (SSE streams excluded)
+
+      - alert: JobsFailing
+        expr: sum(increase(specforge_job_duration_seconds_count{status=~"failed|dead"}[1h])) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: More than 3 background jobs failed in the last hour
+
+      - alert: AllLlmProvidersFallingBack
+        expr: sum(increase(specforge_llm_fallbacks_total{to="demo"}[1h])) > 5
+        labels: { severity: info }
+        annotations:
+          summary: Generations are falling back to the DemoProvider (quota or key problem?)
+
+      - alert: ContainerNearMemoryLimit
+        expr: |
+          max by (namespace, pod, container) (
+            container_memory_working_set_bytes{container!="", container!="POD"}
+              / (container_spec_memory_limit_bytes{container!="", container!="POD"} > 0)
+          ) > 0.9
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }} is above 90% of its memory limit"

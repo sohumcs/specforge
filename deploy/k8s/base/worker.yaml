@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  # The ML models take ~1 GB; two workers side by side during a rolling update
+  # would not fit the memory budget, and acks_late re-queues any in-flight job.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker
+        specforge/backend: "true"
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: specforge-backend
+          command: ["celery", "-A", "app.worker.celery_app", "worker", "-P", "threads", "-c", "2",
+                    "-l", "INFO", "--without-gossip", "--without-mingle", "-Q", "specforge"]
+          envFrom:
+            - configMapRef:
+                name: specforge-config
+            - secretRef:
+                name: specforge-app
+            - secretRef:
+                name: specforge-llm
+                optional: true
+          ports:
+            - name: metrics
+              containerPort: 9100
+          # The worker writes a heartbeat to Redis; "inspect ping" checks it is
+          # actually consuming. Generous timings: model loading takes a while.
+          startupProbe:
+            tcpSocket:
+              port: metrics
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command: ["celery", "-A", "app.worker.celery_app", "inspect", "ping",
+                        "--timeout", "10"]
+            periodSeconds: 120
+            timeoutSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

@@ -1,0 +1,35 @@
+# SPECForge application (namespace "specforge"). Applied by CD with the
+# restricted "deployer" ServiceAccount; cluster-wide pieces (namespaces,
+# cert-manager, issuers, monitoring, RBAC) live in ../platform and are applied
+# by Ansible as cluster admin.
+#
+# Secrets are NOT here: "specforge-db" and "specforge-app" are generated on the
+# server by Ansible and never leave it; "specforge-llm" holds the provider keys.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: specforge
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: specforge
+    includeSelectors: false
+
+resources:
+  - config.yaml
+  - postgres.yaml
+  - redis.yaml
+  - api.yaml
+  - worker.yaml
+  - beat.yaml
+  - web.yaml
+  - ingress.yaml
+  - networkpolicies.yaml
+  - backup.yaml
+
+images:
+  - name: specforge-backend
+    newName: ghcr.io/sohumcs/specforge-backend
+    newTag: latest
+  - name: specforge-web
+    newName: ghcr.io/sohumcs/specforge-web
+    newTag: latest
