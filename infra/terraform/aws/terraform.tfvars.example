@@ -1,0 +1,12 @@
+# Copy to terraform.tfvars (git-ignored).
+alert_email       = "you@example.com"
+ssh_ingress_cidrs = ["203.0.113.7/32"] # your IP: curl -s https://checkip.amazonaws.com
+
+# AWS Academy Learner Lab (this project's account): uses LabInstanceProfile,
+# skips the Budget (the lab caps spend itself), allows sizes up to "large".
+learner_lab = true
+# If the lab refuses m7i-flex.large, use the older 8 GB type:
+# instance_type = "t3.large"
+
+# region          = "us-east-1"
+# public_hostname = "specforge-sohum-aws.duckdns.org"

@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Writes the two throw-away kustomize overlays CD applies for one release:
-#   deploy/k8s/overlays/_release       app (oracle overlay) pinned to <tag>
+#   deploy/k8s/overlays/_release       app (<overlay>, default oracle) pinned to <tag>
 #   deploy/k8s/overlays/_release-jobs  migrate Job pinned to <tag>
 # Both are git-ignored. Pinning by commit SHA (never :latest) is what makes a
 # rollback exact: re-render with the previous SHA and apply.
 #
-#   scripts/cd-overlay.sh <image-tag> [ci-run-url]
+#   scripts/cd-overlay.sh <image-tag> [ci-run-url] [overlay: oracle|aws]
 set -euo pipefail
 
 tag="${1:?usage: cd-overlay.sh <image-tag> [ci-run-url]}"
 run_url="${2:-}"
+overlay="${3:-oracle}"
+[[ "$overlay" =~ ^(oracle|aws)$ ]] || { echo "unknown overlay: $overlay" >&2; exit 1; }
 [[ "$tag" =~ ^[0-9a-f]{7,40}$ ]] || { echo "refusing non-SHA tag: $tag" >&2; exit 1; }
 [[ -z "$run_url" || "$run_url" =~ ^https://github\.com/[A-Za-z0-9._/-]+$ ]] \
   || { echo "refusing odd run url: $run_url" >&2; exit 1; }
@@ -31,7 +33,7 @@ cat > "$root/deploy/k8s/overlays/_release/kustomization.yaml" <<EOF
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - ../oracle
+  - ../${overlay}
 ${images}
 patches:
   - target:
@@ -52,4 +54,4 @@ resources:
 ${images}
 EOF
 
-echo "release overlays rendered for ${tag}"
+echo "release overlays rendered for ${tag} (${overlay})"

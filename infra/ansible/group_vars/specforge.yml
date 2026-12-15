@@ -7,6 +7,11 @@
 # Secrets the cluster itself needs (DB password, JWT secret, Grafana admin)
 # are generated ON the server and never leave it.
 
+# Which target this inventory is (the Terraform-generated inventory sets it):
+# "oracle" = Target A (always on), "aws" = Target B (on demand).
+cloud: oracle
+k8s_overlay: "{{ cloud }}"
+
 admin_user: ops
 admin_ssh_pubkey_file: "~/.ssh/id_ed25519.pub"
 deploy_ssh_pubkey_file: "~/.ssh/specforge_deploy.pub"

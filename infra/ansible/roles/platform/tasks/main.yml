@@ -93,18 +93,35 @@
   changed_when: "'configured' in platform_llm.stdout or 'created' in platform_llm.stdout"
   no_log: true
 
-- name: Backup target (bucket written by Terraform into the inventory)
+- name: Backup target (rclone remote "remote"; bucket written by Terraform into the inventory)
   ansible.builtin.shell: |
     set -o pipefail
     k3s kubectl -n specforge create configmap specforge-backup \
-      --from-literal=bucket={{ backup_bucket | quote }} \
-      --from-literal=namespace={{ oci_namespace | quote }} \
-      --from-literal=region={{ oci_region | quote }} \
-      --from-literal=compartment={{ oci_compartment_id | quote }} \
-      --from-literal=retention_days={{ backup_retention_days }} \
+    {% for key, value in platform_backup_env.items() %}
+      --from-literal={{ key }}={{ value | string | quote }} \
+    {% endfor %}
       --dry-run=client -o yaml | k3s kubectl apply -f -
   args:
     executable: /bin/bash
+  vars:
+    platform_backup_env: "{{ platform_backup_common | combine(platform_backup_remote[cloud]) }}"
+    platform_backup_common:
+      BUCKET: "{{ backup_bucket }}"
+      RETENTION_DAYS: "{{ backup_retention_days }}"
+    platform_backup_remote:
+      # Target A: Oracle Object Storage, authenticated as the instance principal.
+      oracle:
+        RCLONE_CONFIG_REMOTE_TYPE: oracleobjectstorage
+        RCLONE_CONFIG_REMOTE_PROVIDER: instance_principal_auth
+        RCLONE_CONFIG_REMOTE_NAMESPACE: "{{ oci_namespace | default('') }}"
+        RCLONE_CONFIG_REMOTE_COMPARTMENT: "{{ oci_compartment_id | default('') }}"
+        RCLONE_CONFIG_REMOTE_REGION: "{{ oci_region | default('') }}"
+      # Target B: S3, authenticated as the EC2 instance role (IMDSv2).
+      aws:
+        RCLONE_CONFIG_REMOTE_TYPE: s3
+        RCLONE_CONFIG_REMOTE_PROVIDER: AWS
+        RCLONE_CONFIG_REMOTE_ENV_AUTH: "true"
+        RCLONE_CONFIG_REMOTE_REGION: "{{ aws_region | default('') }}"
   register: platform_backup_cm
   changed_when: "'configured' in platform_backup_cm.stdout or 'created' in platform_backup_cm.stdout"
 

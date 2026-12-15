@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [infra/terraform/oracle, infra/terraform/oracle/bootstrap]
+        dir: [infra/terraform/oracle, infra/terraform/oracle/bootstrap, infra/terraform/aws]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -51,6 +51,9 @@ jobs:
       - run: terraform fmt -check -recursive -diff
       - run: terraform init -backend=false -input=false
       - run: terraform validate
+      - name: Guard-rail tests (terraform test, mocked providers, no credentials)
+        if: hashFiles(format('{0}/tests/*.tftest.hcl', matrix.dir)) != ''
+        run: terraform test
       - run: |
           tflint --init --config "$GITHUB_WORKSPACE/infra/terraform/.tflint.hcl"
           tflint --config "$GITHUB_WORKSPACE/infra/terraform/.tflint.hcl" --format compact
@@ -93,7 +96,7 @@ jobs:
         run: |
           scripts/cd-overlay.sh 0123456789abcdef0123456789abcdef01234567 https://github.com/x/y/actions/runs/1
           mkdir -p /tmp/rendered
-          for k in overlays/oracle overlays/_release overlays/_release-jobs jobs platform; do
+          for k in overlays/oracle overlays/aws overlays/_release overlays/_release-jobs jobs platform; do
             kubectl kustomize "deploy/k8s/$k" > "/tmp/rendered/$(echo "$k" | tr / _).yaml"
           done
           ls -l /tmp/rendered
@@ -126,8 +129,19 @@ jobs:
       - name: Syntax check (example inventory)
         run: |
           cp inventory/oracle.ini.example inventory/oracle.ini
-          ansible-playbook --syntax-check bootstrap.yml site.yml
-      - run: ansible-lint --profile production bootstrap.yml site.yml
+          ansible-playbook --syntax-check bootstrap.yml site.yml deploy-app.yml
+      - run: ansible-lint --profile production bootstrap.yml site.yml deploy-app.yml
+
+  swarm:
+    name: Swarm stack file (docker stack config)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Parse and interpolate the stack like `docker stack deploy` does
+        run: docker stack config -c deploy/swarm/docker-stack.yml > /dev/null && echo ok
 
   shell:
     name: shellcheck
@@ -137,4 +151,4 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck scripts/*.sh deploy/k8s/ops/*.sh
+      - run: shellcheck scripts/*.sh deploy/k8s/ops/*.sh deploy/swarm/*.sh

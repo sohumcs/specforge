@@ -1,9 +1,4 @@
-# terraform apply (infra/terraform/oracle) writes inventory/oracle.ini for you.
+# terraform apply (infra/terraform/oracle or infra/terraform/aws) writes
+# inventory/oracle.ini or inventory/aws.ini for you.
 [specforge]
-oracle ansible_host=203.0.113.10
-
-[specforge:vars]
-backup_bucket=specforge-backups
-oci_namespace=your-object-storage-namespace
-oci_region=ap-mumbai-1
-oci_compartment_id=ocid1.compartment.oc1..xxxxxxxx
+oracle ansible_host=203.0.113.10 cloud=oracle backup_bucket=specforge-backups oci_namespace=example oci_region=ap-mumbai-1 oci_compartment_id=ocid1.compartment.oc1..example

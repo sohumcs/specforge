@@ -1,0 +1,56 @@
+# Target B only: the Amazon CloudWatch agent ships memory/disk metrics
+# (namespace CWAgent, used by the dashboard and the memory alarm) and the
+# container + system logs to the log groups Terraform created. It authenticates
+# with the EC2 instance role (CloudWatchAgentServerPolicy).
+
+- name: Download the CloudWatch agent package for this architecture
+  ansible.builtin.get_url:
+    url: "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/{{ cloudwatch_deb_arch }}/latest/amazon-cloudwatch-agent.deb"
+    dest: /opt/specforge/amazon-cloudwatch-agent.deb
+    mode: "0644"
+  vars:
+    cloudwatch_deb_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+
+- name: Install the CloudWatch agent
+  ansible.builtin.apt:
+    deb: /opt/specforge/amazon-cloudwatch-agent.deb
+
+- name: Agent configuration
+  ansible.builtin.copy:
+    dest: /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+    mode: "0644"
+    content: "{{ cloudwatch_config | to_nice_json }}\n"
+  vars:
+    cloudwatch_config:
+      agent:
+        metrics_collection_interval: 60
+        run_as_user: root # container logs under /var/log/pods are root-only
+      metrics:
+        namespace: CWAgent
+        append_dimensions:
+          InstanceId: "${aws:InstanceId}"
+        metrics_collected:
+          mem:
+            measurement: [mem_used_percent]
+          disk:
+            measurement: [used_percent]
+            resources: ["/"]
+      logs:
+        logs_collected:
+          files:
+            collect_list:
+              - file_path: /var/log/containers/*.log
+                log_group_name: "/specforge/containers"
+                log_stream_name: "{instance_id}/{file_name}"
+              - file_path: /var/log/syslog
+                log_group_name: "/specforge/system"
+                log_stream_name: "{instance_id}/syslog"
+  register: cloudwatch_cfg
+
+- name: Load the configuration and (re)start the agent
+  ansible.builtin.command: >-
+    /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
+    -a fetch-config -m ec2 -s
+    -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+  when: cloudwatch_cfg is changed
+  changed_when: true
