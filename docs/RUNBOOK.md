@@ -71,9 +71,8 @@ gh secret set DEPLOY_SSH_KEY     < ~/.ssh/specforge_deploy
 gh variable set DEPLOY_HOST --body specforge-sohum.duckdns.org
 gh workflow run CD          # or merge any PR to main
 ```
-GHCR packages created by the first run are private by default. Make
-`specforge-backend` and `specforge-web` **public** (package → *Package
-settings* → *Change visibility*) so k3s can pull them without credentials.
+The GHCR images inherit the repository's public visibility, so k3s pulls them
+without credentials (checked 2026-12-15 with an anonymous `docker manifest inspect`).
 
 ### 1.7 External monitoring
 UptimeRobot → *New monitor* → HTTP(s) → `https://<host>/ready`, 5-minute
