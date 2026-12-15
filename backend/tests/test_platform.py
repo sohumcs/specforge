@@ -104,3 +104,16 @@ def test_production_refuses_dev_secret():
     with pytest.raises(ValueError):
         Settings(environment="production", jwt_secret="short")
     assert Settings(environment="production", jwt_secret="x" * 40).environment == "production"
+
+
+def test_secrets_can_come_from_files(tmp_path, monkeypatch):
+    """Docker Swarm secrets: one file per setting; env vars still take precedence."""
+    (tmp_path / "jwt_secret").write_text("s" * 40 + "\n")
+    (tmp_path / "database_url").write_text("postgresql+psycopg://u:p@db:5432/x")
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    s = Settings(_secrets_dir=tmp_path, _env_file=None)
+    assert s.jwt_secret == "s" * 40
+    assert s.database_url.endswith("@db:5432/x")
+    monkeypatch.setenv("JWT_SECRET", "e" * 40)
+    assert Settings(_secrets_dir=tmp_path, _env_file=None).jwt_secret == "e" * 40

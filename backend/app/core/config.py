@@ -4,6 +4,7 @@ Every setting has a safe development default except secrets, which must be
 provided in production (`ENVIRONMENT=production` refuses the dev secret).
 """
 
+import os
 from functools import lru_cache
 from typing import Literal
 
@@ -13,9 +14,18 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Dev placeholder only; Settings refuses it when ENVIRONMENT=production.
 DEV_SECRET = "dev-only-insecure-secret-change-me-0123456789"  # noqa: S105  # nosec B105
 
+# Docker Swarm mounts secrets as files here (one file per setting, named after
+# the field, e.g. /run/secrets/jwt_secret). Environment variables still win, so
+# compose and Kubernetes (env from Secrets) behave exactly as before.
+SECRETS_DIR = "/run/secrets"
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore",
+        secrets_dir=SECRETS_DIR if os.path.isdir(SECRETS_DIR) else None,
+    )
 
     environment: Literal["development", "test", "production"] = "development"
     app_version: str = "0.1.0"
