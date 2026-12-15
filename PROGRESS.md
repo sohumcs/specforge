@@ -14,8 +14,9 @@ Resume a session by reading this file + the brief (`SPECFORGE_BUILD_PROMPT.md`; 
 | 5. Frontend | ✅ done 2026-11-26: verified in a real browser; 28 Vitest + 280 pytest tests |
 | 6. Local full stack | ✅ done 2026-11-26: compose stack healthy, Playwright 17/17 passing (3 consecutive runs) |
 | 7. CI | ✅ done 2026-11-27: 6/6 checks green on PR #1, branch protection on main |
-| 8. Target A deploy | 🚧 code written + validated offline (2026-12-14); waiting on accounts to apply it (see "Phase 8 — status") |
-| 9–10 | not started |
+| 8. Target A deploy | 🚧 code merged (PR #13); Oracle network/IAM/buckets applied; **VM blocked by "Out of host capacity"** in ap-mumbai-1 (retry loop running) |
+| 9. AWS + Swarm | 🚧 Swarm ✅ proven locally (2026-12-15); AWS Terraform written + `terraform test` green; first `make aws-up` pending (Learner Lab) |
+| 10. Polish | started: `docs/RESUME_MAPPING.md` |
 
 ## Decisions made by Sohum
 - Repo `sohumcs/specforge` is **public**.
@@ -69,7 +70,7 @@ cd backend && python -m venv .venv && .venv/Scripts/pip install -e ".[dev]" && .
 - Checked in a real browser against the real API + worker: demo login → sample graph → select/trace → edit REQ-006 → 4 nodes stale + amber wave → regenerate (LLM) → contradiction resolved, score 92 → 98 → Fix with AI (CRUD) → kanban drag → status page → new brief generated end-to-end (Groq answered after Gemini's per-minute quota).
 - Tests: backend 280 (pytest, 94 % coverage), frontend 28 (Vitest + Testing Library); eslint, tsc, ruff, mypy, bandit clean.
 
-## Phase 8 — status (branch `feat/phase8-oracle-deploy`)
+## Phase 8 — status (merged in PR #13)
 **Written and checked offline on 2026-12-14:**
 - `infra/terraform/oracle/` (+ `bootstrap/`): compartment, VCN/subnet/IGW, security list (22/80/443 only), A1.Flex 2 OCPU / 12 GB Ubuntu 24.04 VM, backup bucket, dynamic group + bucket-scoped policy (instance principal), generated Ansible inventory. State is in OCI Object Storage (ADR-038). Free-tier limits are enforced by variable validation. `terraform fmt` and `validate` pass, and providers are locked for linux/windows/darwin.
 - `infra/ansible/`: `bootstrap.yml` (admin user) and `site.yml` with roles base, harden (sshd, fail2ban, unattended-upgrades, the tunnel-only `deploy` user), firewall (inserts into Oracle's iptables), duckdns (systemd timer), k3s `v1.37.3+k3s1`, and platform (cert-manager `v1.21.3`, issuers, monitoring, secrets generated on the server, deployer kubeconfig + pinned known_hosts). It parses as YAML; syntax-check and ansible-lint run in CI.
@@ -79,13 +80,28 @@ cd backend && python -m venv .venv && .venv/Scripts/pip install -e ".[dev]" && .
 - Docs: ADR-038 to ADR-044, `docs/RUNBOOK.md`, and the COSTS re-check.
 
 **Not yet proven (the brief's "working means proven" rule applies):**
-- [ ] `terraform apply` against a real tenancy (needs the Oracle account)
-- [ ] Ansible against the VM (needs the VM + WSL on the new laptop)
+- [x] `terraform apply` against the real tenancy (2026-12-14): state bucket, compartment, VCN, security list, backup bucket, dynamic group + policy all created
+- [ ] **VM**: `Out of host capacity` (ap-mumbai-1 has a single AD). A loop retries `terraform apply` every 5 min (scratchpad `retry-vm.sh`, restart after reboots). Upgrading to Pay As You Go would fix it but Sohum declined (no card risk).
+- [ ] Ansible against the VM (WSL Ubuntu 24.04 + ansible-core 2.21.7 are ready on the laptop)
 - [ ] First CD run green: live URL returns 200 and the smoke test passes
 - [ ] Rollback demo (`force_smoke_failure`) run once, with the result recorded here
 - [ ] Backup CronJob run, then `restore.sh latest` drill
 - [ ] UptimeRobot monitors + README badges
-- [ ] Backend pytest and Playwright on the new laptop (blocked on BIOS virtualization)
+- [x] Backend pytest on the new laptop: 289 passed, 94 % coverage, gate green (2026-12-15, after enabling VT-x)
+
+## Phase 9 — status (branch `feat/phase9-aws-swarm`)
+**Docker Swarm, proven on this laptop (2026-12-15):**
+- `deploy/swarm/docker-stack.yml` + `deploy.sh` (`make swarm-up`): Docker secrets read from `/run/secrets` (new pydantic `secrets_dir`, tested), internal overlay network for Postgres/Redis, `start-first` updates with `failure_action: rollback`.
+- Deployed on a single-node swarm; `smoke_deploy.py` passed (production mode, worker + models up, demo login 0.69 s, 4 samples).
+- **Rollback proven:** `docker service update --args "python -c 'raise SystemExit(1)'" specforge_api` ended in `rollback_completed`, and `/ready` stayed 200 throughout.
+- Two real bugs found and fixed: Swarm silently ignores the short `tmpfs:` key (beat crashed on a read-only `/tmp`), and Swarm tmpfs mounts take the image dir's mode but not its owner (nginx couldn't render its config; runs as `101:0` now). ADR-045.
+
+**AWS (Target B), AWS Academy Learner Lab account:**
+- `infra/terraform/aws/`: VPC, SG, EC2 + EIP (IMDSv2, encrypted gp3), S3 backups, least-privilege IAM role (or `LabInstanceProfile`), CloudWatch log groups / dashboard / 3 alarms -> SNS e-mail, $1 Budget (skipped in Learner Lab). `learner_lab = true` switch. ADR-046.
+- `terraform test` (mocked providers): 5 guard-rail tests pass (free-tier types only, Learner Lab sizes <= large, 30 GB disk cap, IAM/budget switch).
+- Ansible: `cloudwatch` role (agent: memory/disk metrics, container + system logs), `deploy-app.yml` (release overlay -> migrate -> rollout -> smoke test). Backups are cloud-neutral (rclone remote from a ConfigMap: OCI or S3).
+- `make aws-up` / `aws-deploy` / `aws-down` (dry-run checked in WSL). Guide: `docs/AWS.md`.
+- [ ] First `make aws-up` in the Learner Lab, CloudWatch screenshot into `docs/img/`, `make aws-down`.
 
 ## Phase 7 — what exists
 - `.github/workflows/ci.yml`: backend / frontend / secrets / images (Trivy, x2) / e2e. All third-party actions SHA-pinned, read-only token. Details: ADR-036.
@@ -141,7 +157,11 @@ Torch comes from the CPU index: `pip install torch --index-url https://download.
 | Phase 3 | ✅ Gemini + Groq keys added to `backend/.env` |
 | Phase 7 | Nothing (GitHub already authenticated) |
 | Phase 8 | Oracle Cloud Free Tier account + API signing key; DuckDNS (sign in with GitHub) + token; UptimeRobot free account |
-| Phase 9 | Confirm the AWS student account type; sign in and generate credentials when we get there |
+| Phase 9 | ✅ AWS Academy Learner Lab confirmed. For `make aws-up`: start a lab session, paste its AWS CLI credentials into `~/.aws/credentials` in WSL; create DuckDNS subdomain `specforge-sohum-aws` |
 
-## Next: finish Phase 8 (apply it for real)
-**Sohum first:** enable virtualization in the BIOS (then install Docker Desktop + WSL Ubuntu); create new Gemini + Groq keys; create an Oracle Cloud Free Tier account + API signing key; create a DuckDNS account and the subdomain `specforge-sohum` (if that name is taken, change it in `deploy/k8s/overlays/oracle/kustomization.yaml` and `infra/ansible/group_vars/specforge.yml`); create an UptimeRobot account. Then follow `docs/RUNBOOK.md` section 1 and tick off the "Not yet proven" list above.
+## Next
+1. **When the Oracle VM appears:** Ansible bootstrap + site (WSL), set the CD secrets, first CD deploy, rollback demo, backup + restore drill, UptimeRobot (RUNBOOK §1.5–1.7).
+2. **Phase 9:** first `make aws-up` in the Learner Lab (docs/AWS.md), screenshot CloudWatch, `make aws-down`.
+3. **Phase 10:** README with screenshots, resume bullets mapped in `docs/RESUME_MAPPING.md` (needs Sohum's resume text), final checklist.
+
+Done so far: accounts created (Oracle API key in `~/.oci/config`, DuckDNS `specforge-sohum.duckdns.org`, Gemini + Groq keys in `backend/.env`), BIOS virtualization on, WSL Ubuntu + Docker Desktop installed.

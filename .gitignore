@@ -28,3 +28,5 @@ infra/ansible/vars/secrets.yml
 *.key
 .DS_Store
 *.egg-info/
+tfplan
+*.tfplan

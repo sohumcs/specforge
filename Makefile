@@ -13,7 +13,8 @@ WEB_URL ?= http://localhost:8080
 PY      ?= backend/.venv/bin/python
 export GIT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 
-.PHONY: dev up down clean logs ps seed wait smoke e2e e2e-ci test test-backend test-frontend lint db-up db-down
+.PHONY: dev up down clean logs ps seed wait smoke e2e e2e-ci test test-backend test-frontend lint db-up db-down \
+        swarm-up swarm-down aws-up aws-down aws-deploy
 
 dev: up wait
 	@echo "SPECForge is up: $(WEB_URL)  (API docs: $(WEB_URL)/docs)"
@@ -77,3 +78,34 @@ db-up:
 
 db-down:
 	docker rm -f specforge-pg specforge-redis
+
+# --- Docker Swarm (documented alternative deploy, ADR-045) -------------------
+swarm-up:
+	deploy/swarm/deploy.sh
+
+swarm-down:
+	deploy/swarm/deploy.sh --down
+
+# --- Target B: AWS, on demand (docs/AWS.md). Run from WSL/Linux. -------------
+# Needs AWS credentials (~/.aws), and DUCKDNS_TOKEN + ACME_EMAIL exported.
+AWS_TF      := terraform -chdir=infra/terraform/aws
+AWS_ANSIBLE := cd infra/ansible && ANSIBLE_CONFIG=ansible.cfg ansible-playbook -i inventory/aws.ini
+
+aws-up:
+	$(AWS_TF) init -input=false
+	$(AWS_TF) apply
+	@echo "waiting for SSH on the new instance ..."
+	@ip=$$($(AWS_TF) output -raw public_ip); for i in $$(seq 1 60); do \
+	  ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes ubuntu@$$ip true 2>/dev/null && break; \
+	  sleep 5; done
+	$(AWS_ANSIBLE) bootstrap.yml
+	$(AWS_ANSIBLE) site.yml
+	$(MAKE) aws-deploy
+	@echo "Up: $$($(AWS_TF) output -raw url)   CloudWatch: $$($(AWS_TF) output -raw cloudwatch_dashboard)"
+	@echo "Tear it down today:  make aws-down"
+
+aws-deploy:
+	$(AWS_ANSIBLE) deploy-app.yml
+
+aws-down:
+	$(AWS_TF) destroy

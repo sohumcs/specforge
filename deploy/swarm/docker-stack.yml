@@ -1,0 +1,191 @@
+# SPECForge on Docker Swarm (documented alternative to k3s, ADR-045).
+#
+#   deploy/swarm/deploy.sh            # creates secrets once, then deploys
+#   docker stack ps specforge         # watch it converge
+#   -> http://localhost:8080
+#
+# Same images as k3s (multi-arch, from GHCR). Differences from compose:
+#   * secrets are Docker secrets (files in /run/secrets), never env vars
+#   * Postgres and Redis sit on an *internal* overlay network: no route out
+#   * rolling updates start the new task first, watch its health check and
+#     roll back automatically if it fails (update_config / rollback_config)
+#   * migrations are a one-shot service that retries until Postgres is up
+
+x-backend-env: &backend-env
+  ENVIRONMENT: production
+  REDIS_URL: redis://redis:6379/0
+  COOKIE_SECURE: ${COOKIE_SECURE:-true}
+  CORS_ORIGINS: '["${PUBLIC_ORIGIN:-http://localhost:8080}"]'
+  LLM_PROVIDERS: ${LLM_PROVIDERS:-["gemini","groq"]}
+  LOG_LEVEL: INFO
+
+x-backend-secrets: &backend-secrets
+  - jwt_secret
+  - database_url
+  - gemini_api_key
+  - groq_api_key
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: specforge
+      POSTGRES_DB: specforge
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U specforge -d specforge"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      replicas: 1
+      resources:
+        limits: { memory: 1536M }
+        reservations: { memory: 512M }
+      restart_policy: { condition: any, delay: 5s }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no",
+              "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy:
+      resources:
+        limits: { memory: 256M }
+      restart_policy: { condition: any, delay: 5s }
+
+  migrate:
+    image: ${BACKEND_IMAGE:-ghcr.io/sohumcs/specforge-backend:latest}
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-env
+    secrets: *backend-secrets
+    networks: [data]
+    <<: *hardening
+    volumes: [{ type: tmpfs, target: /tmp }] # long form: Swarm ignores `tmpfs:`
+    healthcheck: { disable: true }
+    deploy:
+      # One-shot: retried until Postgres accepts connections, then "Complete".
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 30 }
+
+  api:
+    image: ${BACKEND_IMAGE:-ghcr.io/sohumcs/specforge-backend:latest}
+    # One process per task; Swarm load-balances across replicas (VIP).
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
+              "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    environment: *backend-env
+    secrets: *backend-secrets
+    networks: [data, app]
+    <<: *hardening
+    volumes: [{ type: tmpfs, target: /tmp }] # long form: Swarm ignores `tmpfs:`
+    deploy:
+      replicas: 2
+      resources:
+        limits: { memory: 512M }
+        reservations: { memory: 256M }
+      restart_policy: { condition: any, delay: 5s }
+      update_config: &safe-update
+        parallelism: 1
+        order: start-first # new task must be healthy before the old one stops
+        monitor: 30s
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  worker:
+    image: ${BACKEND_IMAGE:-ghcr.io/sohumcs/specforge-backend:latest}
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "-P", "threads", "-c", "2",
+              "-l", "INFO", "--without-gossip", "--without-mingle", "-Q", "specforge"]
+    environment: *backend-env
+    secrets: *backend-secrets
+    networks: [data, app]
+    <<: *hardening
+    volumes: [{ type: tmpfs, target: /tmp }] # long form: Swarm ignores `tmpfs:`
+    healthcheck:
+      test: ["CMD", "celery", "-A", "app.worker.celery_app", "inspect", "ping", "--timeout", "10"]
+      interval: 60s
+      timeout: 30s
+      start_period: 120s
+      retries: 3
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { memory: 2G }
+        reservations: { memory: 1G }
+      restart_policy: { condition: any, delay: 5s }
+      update_config:
+        <<: *safe-update
+        order: stop-first # two workers with models loaded won't fit; acks_late re-queues
+
+  beat:
+    image: ${BACKEND_IMAGE:-ghcr.io/sohumcs/specforge-backend:latest}
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "-l", "INFO",
+              "-s", "/tmp/celerybeat-schedule", "--pidfile", "/tmp/celerybeat.pid"]
+    environment: *backend-env
+    secrets: *backend-secrets
+    networks: [data]
+    <<: *hardening
+    volumes: [{ type: tmpfs, target: /tmp }] # long form: Swarm ignores `tmpfs:`
+    healthcheck: { disable: true }
+    deploy:
+      replicas: 1
+      resources:
+        limits: { memory: 192M }
+      restart_policy: { condition: any, delay: 5s }
+      update_config:
+        <<: *safe-update
+        order: stop-first # never two schedulers
+
+  web:
+    image: ${WEB_IMAGE:-ghcr.io/sohumcs/specforge-web:latest}
+    environment:
+      API_UPSTREAM: api:8000
+    ports:
+      - target: 8080
+        published: ${WEB_PORT:-8080}
+    networks: [app]
+    <<: *hardening
+    # nginx-unprivileged renders its config at start, so these must be
+    # writable. Swarm tmpfs mounts copy the image directory's mode (0775) but
+    # not its owner and can't set uid=, so run as uid 101 with group 0: the
+    # image is built for exactly that (OpenShift-style, group-writable dirs).
+    user: "101:0"
+    volumes:
+      - { type: tmpfs, target: /tmp }
+      - { type: tmpfs, target: /var/cache/nginx }
+      - { type: tmpfs, target: /etc/nginx/conf.d }
+    deploy:
+      replicas: 1
+      resources:
+        limits: { memory: 64M }
+      restart_policy: { condition: any, delay: 5s }
+      update_config: *safe-update
+
+networks:
+  data:
+    driver: overlay
+    internal: true # Postgres/Redis: no route to the internet
+  app:
+    driver: overlay
+
+volumes:
+  pgdata:
+
+secrets:
+  postgres_password: { external: true, name: specforge_postgres_password }
+  jwt_secret: { external: true, name: specforge_jwt_secret }
+  database_url: { external: true, name: specforge_database_url }
+  gemini_api_key: { external: true, name: specforge_gemini_api_key }
+  groq_api_key: { external: true, name: specforge_groq_api_key }

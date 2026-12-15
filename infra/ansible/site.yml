@@ -20,3 +20,4 @@
     - { role: duckdns, tags: [duckdns] }
     - { role: k3s, tags: [k3s] }
     - { role: platform, tags: [platform] }
+    - { role: cloudwatch, tags: [cloudwatch], when: cloud == 'aws' }

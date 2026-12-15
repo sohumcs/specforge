@@ -1,0 +1,64 @@
+# Deploy (or redeploy) the app with the cluster-admin kubeconfig on the server:
+#   ansible-playbook -i inventory/aws.ini deploy-app.yml            # latest main
+#   ansible-playbook -i inventory/aws.ini deploy-app.yml -e image_tag=<sha>
+#
+# Target A is normally deployed by CD (GitHub Actions, restricted SA). Target B
+# lives only for a demo, so `make aws-up` uses this playbook instead; both go
+# through the same steps: SHA-pinned release overlay -> migrate Job -> rollout
+# -> smoke test.
+- name: Deploy SPECForge to k3s
+  hosts: specforge
+  remote_user: "{{ admin_user }}"
+  become: true
+  vars:
+    image_tag: "{{ lookup('ansible.builtin.pipe', 'git -C ' ~ repo_root ~ ' rev-parse origin/main') }}"
+    release_dir: /opt/specforge/release
+  tasks:
+    - name: Copy the manifests and the release renderer
+      ansible.builtin.copy:
+        src: "{{ repo_root }}/{{ item }}"
+        dest: "{{ release_dir }}/{{ item }}"
+        mode: preserve
+        directory_mode: "0755"
+      loop: [deploy/k8s/, scripts/cd-overlay.sh]
+
+    - name: Render the release overlays for {{ image_tag }}
+      ansible.builtin.command:
+        argv: ["{{ release_dir }}/scripts/cd-overlay.sh", "{{ image_tag }}", "", "{{ k8s_overlay }}"]
+      changed_when: false
+
+    - name: Remove the previous migrate Job
+      ansible.builtin.command: k3s kubectl -n specforge delete job migrate --ignore-not-found --wait=true
+      changed_when: false
+
+    - name: Run database migrations
+      ansible.builtin.command: k3s kubectl apply -k {{ release_dir }}/deploy/k8s/overlays/_release-jobs
+      changed_when: true
+
+    - name: Wait for the migrations to complete
+      ansible.builtin.command: k3s kubectl -n specforge wait --for=condition=complete job/migrate --timeout=600s
+      changed_when: false
+
+    - name: Apply the app
+      ansible.builtin.command: k3s kubectl apply -k {{ release_dir }}/deploy/k8s/overlays/_release
+      register: deploy_apply
+      changed_when: "'configured' in deploy_apply.stdout or 'created' in deploy_apply.stdout"
+
+    - name: Wait for every rollout
+      ansible.builtin.command: k3s kubectl -n specforge rollout status {{ item }} --timeout=900s
+      loop: [statefulset/postgres, deploy/redis, deploy/api, deploy/worker, deploy/beat, deploy/web]
+      changed_when: false
+
+    - name: Smoke test the public URL (from this machine, like a visitor)
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ repo_root }}/backend/scripts/smoke_deploy.py"
+          - "https://{{ public_hostname }}"
+          - --expect-sha
+          - "{{ image_tag }}"
+          - --timeout
+          - "600"
+      delegate_to: localhost
+      become: false
+      changed_when: false

@@ -7,7 +7,7 @@
 #   sudo /opt/specforge/restore.sh specforge-20261214T023000Z.dump
 #
 # Steps: stop everything that writes (api, worker, beat) -> a one-off Job
-# downloads the dump with rclone (instance principal) and runs
+# downloads the dump with rclone (the VM's own cloud identity) and runs
 # pg_restore --clean --if-exists -> start the app again -> print /ready.
 set -euo pipefail
 
@@ -16,32 +16,17 @@ k="k3s kubectl -n $ns"
 image_pg=pgvector/pgvector:pg16
 image_rclone=rclone/rclone:1.76.1
 
-cfg() { $k get configmap specforge-backup -o "jsonpath={.data.$1}"; }
-bucket=$(cfg bucket)
+bucket=$($k get configmap specforge-backup -o 'jsonpath={.data.BUCKET}')
 
-rclone_env() {
-  cat <<EOF
-            - { name: HOME, value: /tmp }
-            - { name: RCLONE_CONFIG, value: /tmp/rclone.conf }
-            - { name: RCLONE_CONFIG_OOS_TYPE, value: oracleobjectstorage }
-            - { name: RCLONE_CONFIG_OOS_PROVIDER, value: instance_principal_auth }
-            - { name: RCLONE_CONFIG_OOS_NAMESPACE, value: "$(cfg namespace)" }
-            - { name: RCLONE_CONFIG_OOS_COMPARTMENT, value: "$(cfg compartment)" }
-            - { name: RCLONE_CONFIG_OOS_REGION, value: "$(cfg region)" }
-EOF
-}
-
+# rclone settings (remote "remote": OCI or S3) come from the same ConfigMap
+# the backup CronJob uses; auth is the VM's own identity.
 list_backups() {
   $k run "rclone-ls-$RANDOM" --rm -i --restart=Never --quiet --image="$image_rclone" \
     --overrides="$(cat <<EOF
 {"spec":{"containers":[{"name":"ls","image":"$image_rclone",
-  "args":["lsf","oos:$bucket/postgres"],
-  "env":[{"name":"HOME","value":"/tmp"},{"name":"RCLONE_CONFIG","value":"/tmp/rclone.conf"},
-    {"name":"RCLONE_CONFIG_OOS_TYPE","value":"oracleobjectstorage"},
-    {"name":"RCLONE_CONFIG_OOS_PROVIDER","value":"instance_principal_auth"},
-    {"name":"RCLONE_CONFIG_OOS_NAMESPACE","value":"$(cfg namespace)"},
-    {"name":"RCLONE_CONFIG_OOS_COMPARTMENT","value":"$(cfg compartment)"},
-    {"name":"RCLONE_CONFIG_OOS_REGION","value":"$(cfg region)"}],
+  "args":["lsf","remote:$bucket/postgres"],
+  "env":[{"name":"HOME","value":"/tmp"},{"name":"RCLONE_CONFIG","value":"/tmp/rclone.conf"}],
+  "envFrom":[{"configMapRef":{"name":"specforge-backup"}}],
   "securityContext":{"runAsNonRoot":true,"runAsUser":65534,"allowPrivilegeEscalation":false,
     "capabilities":{"drop":["ALL"]},"seccompProfile":{"type":"RuntimeDefault"}}}]}}
 EOF
@@ -49,7 +34,7 @@ EOF
 }
 
 if [ $# -eq 0 ]; then
-  echo "Backups in oos:$bucket/postgres :"
+  echo "Backups in remote:$bucket/postgres :"
   list_backups
   exit 0
 fi
@@ -95,9 +80,12 @@ spec:
       initContainers:
         - name: download
           image: $image_rclone
-          args: ["copyto", "oos:$bucket/postgres/$object", "/backup/restore.dump", "-v"]
+          args: ["copyto", "remote:$bucket/postgres/$object", "/backup/restore.dump", "-v"]
           env:
-$(rclone_env)
+            - { name: HOME, value: /tmp }
+            - { name: RCLONE_CONFIG, value: /tmp/rclone.conf }
+          envFrom:
+            - configMapRef: { name: specforge-backup }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

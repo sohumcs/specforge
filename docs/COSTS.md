@@ -27,7 +27,7 @@ New accounts use **credits**: $100 at sign-up + up to $100 earned. On the *Free 
 
 | Item | Price found | For a 4-hour interview demo |
 |---|---|---|
-| EC2 `t4g.small` (free-tier eligible, credits) | on-demand rate drawn from credits | ≈ $0.07 of credits |
+| EC2 `m7i-flex.large` (free-tier eligible, credits; default since ADR-046) | on-demand rate drawn from credits | ≈ $0.40 of credits |
 | Public IPv4 / Elastic IP | **$0.005/h**, in use or idle ([VPC pricing](https://aws.amazon.com/vpc/pricing/)) | $0.02 |
 | EBS gp3 20 GB | credits | < $0.01 |
 | CloudWatch | always-free: basic metrics, 10 custom metrics, 10 alarms, 3 dashboards, 5 GB logs ([CW pricing](https://aws.amazon.com/cloudwatch/pricing/)) | $0 |
